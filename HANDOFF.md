@@ -34,6 +34,17 @@ FCC (Flow-Chart-to-C++) turns a draw.io flowchart into C++17:
   whenever the code changes. Saving the diagram stays with draw.io (Ctrl+S):
   its Save action cannot be triggered silently for files opened from disk in
   most browsers. Say if you meant the other reading.
+- **A variable that an input shape reads but no process box declares is declared
+  by FCC**, at the top of `main`: as `int` (`= 0`), or as `std::string` when a
+  decision or a statement compares it with text. Without this the generated code
+  did not compile: the first compile-and-run of the samples showed it. A process
+  box with `double price` chooses another type, and a note in the panel says
+  when FCC added a declaration.
+- **`print` and `input` are the language of the parallelograms only.** A
+  rectangle is raw C++: `print "hi"` in a rectangle stays `print "hi";` and does
+  not compile. The unit tests compare lines, so they could not catch that; the
+  samples compile with g++ and run, and from now on `npm run check` is part of
+  every generator change.
 
 ## Progress log
 
@@ -41,15 +52,23 @@ FCC (Flow-Chart-to-C++) turns a draw.io flowchart into C++17:
 |---|---|
 | Sat 12 Dec 21:30 | Researched the draw.io plugin API (`Draw.loadPlugin(ui)`) and the plugin loading rules; wrote the design for the generator (dominators, back-edges, region stops). |
 | Sat 12 Dec 22:18 | Created the repo on `glm/mvp`. `src/xml.js` with 6 unit tests. |
+| Sat 12 Dec 22:41 | Core generator (f0851fe): `labels.js`, `graph.js`, `structure.js`, `generate.js`; 36 unit tests. |
+| Sat 12 Dec 23:59 | Nine samples in `samples/` with expected C++, input and output. `test/check-samples.js` (`npm run check`) compiles each with g++ and runs it: 9 of 9 pass. The samples exposed two defects that are fixed: variables read by input shapes were never declared, and the decision that closes a do-while loop was reported as unreachable. 43 unit tests. |
 
 ## Next steps
 
-1. `labels.js` (label text to C++ statements), `graph.js` (shapes to a flow
-   graph), `structure.js` (if/else, while, do-while, for, break/continue),
-   `generate.js`.
-2. Samples with hand-written expected C++ and stdout, plus the compile/run
-   check script.
-3. CLI, helper (compile API, self-hosted draw.io), plugin UI.
+1. CLI `bin/fcc.js` (file to C++ on stdout, `--compile`, `--run`).
+2. Helper `helper/server.js` and `helper/setup-drawio.js` (g++ compile API;
+   serves the self-hosted draw.io with the plugin).
+3. Plugin UI `plugin/plugin.js` (side panel, collapsible compiler panel,
+   toggles), then a check in a real browser, then the README.
+
+## Known limits
+
+- A `for` loop that FCC writes from init / decision / step shapes declares the
+  counter inside the loop, so it is not in scope after the loop. Put counters
+  and totals that you use after the loop in their own process box before the
+  init box (the `sum` sample does that).
 
 ## Open questions
 
