@@ -11,6 +11,7 @@
     const api = factory(root.FCC.xml, root.FCC.generate, null);
     root.FCC.parseXmlString = api.parseXmlString;
     root.FCC.decompress = api.decompress;
+    root.FCC.pages = api.pages;
     root.FCC.modelOf = api.modelOf;
     root.FCC.generate = api.generate;
     root.FCC.generateFromDocument = api.generateFromDocument;
@@ -71,6 +72,18 @@
     return { model: parseXmlString(decompress(text)).documentElement, name };
   }
 
+  // The pages of a draw.io document, in order: [{ index, name }].
+  function pages(doc) {
+    const rootEl = doc.documentElement;
+    if (!rootEl) throw new SyntaxError('XML: the document is empty');
+    if (rootEl.nodeName === 'mxGraphModel') return [{ index: 0, name: '' }];
+    if (rootEl.nodeName !== 'mxfile') {
+      throw new Error(`This is not a draw.io file: its root element is <${rootEl.nodeName}>.`);
+    }
+    return Array.from(rootEl.getElementsByTagName('diagram'))
+      .map((diagram, index) => ({ index, name: diagram.getAttribute('name') || '' }));
+  }
+
   const generateFromModel = (model, options) => generateModule.generateFromModel(model, options);
 
   const generateFromDocument = (doc, options) => {
@@ -80,5 +93,5 @@
 
   const generate = (text, options) => generateFromDocument(parseXmlString(text), options);
 
-  return { parseXmlString, decompress, modelOf, generate, generateFromDocument, generateFromModel };
+  return { parseXmlString, decompress, pages, modelOf, generate, generateFromDocument, generateFromModel };
 }));
