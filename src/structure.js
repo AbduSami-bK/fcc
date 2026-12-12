@@ -200,6 +200,7 @@
       }
       if (info.kind === 'dowhile') {
         // The latch is the last shape of the body, so falling off the end is reaching it.
+        used.add(info.latch);
         const body = emitSequence(h, stops.concat(exitStops, [info.latch]), { header: info.latch, step: null, exit: info.exit }, true);
         const negate = succ.get(info.latch)[0] !== h;
         return { stmts: [{ t: 'dowhile', node: byId.get(info.latch), negate, body: body.seq }], outcome: { stop: info.exit } };

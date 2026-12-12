@@ -79,3 +79,25 @@ test('terminator words', () => {
   assert.ok(labels.END_WORDS.has(labels.terminatorWord(['Stop.'])));
   assert.equal(labels.terminatorWord(['Start', 'now']), '');
 });
+
+// --- declared names and read variables -----------------------------------------
+
+test('declaredNames finds the names a statement declares, and nothing else', () => {
+  assert.deepEqual(labels.declaredNames(['int a = 1, b;', 'unsigned long n, m;', 'std::string s;']), ['a', 'b', 'n', 'm', 's']);
+  assert.deepEqual(labels.declaredNames(['std::vector<int> v(10);', 'double prices[3];', 'const Point& p = f(x);']), ['v', 'prices', 'p']);
+  assert.deepEqual(labels.declaredNames(['total += i', 'x = 5', 'cin >> x', 'std::cin >> x', 'return x', 'f(a, b)', 'cout << "a b"']), []);
+});
+
+test('inputVariables lists what an input shape reads', () => {
+  assert.deepEqual(labels.inputVariables(['input a, b'], null), ['a', 'b']);
+  assert.deepEqual(labels.inputVariables(['enter "Name: " and name', 'read n'], null), ['name', 'n']);
+  assert.deepEqual(labels.inputVariables(['print a'], null), []);
+  assert.deepEqual(labels.inputVariables(['cin >> x', 'getline(std::cin, line)', 'std::cin >> a >> b'], null), ['x', 'line', 'a', 'b']);
+  assert.deepEqual(labels.inputVariables(['a, b'], 'input'), ['a', 'b']);
+});
+
+test('comparedWithString sees a comparison with a literal on either side', () => {
+  assert.equal(labels.comparedWithString('w', ['w == "stop"']), true);
+  assert.equal(labels.comparedWithString('w', ['"stop" != w']), true);
+  assert.equal(labels.comparedWithString('w', ['w == 5', 'sw == "x"', 'w == other']), false);
+});

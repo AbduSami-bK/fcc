@@ -421,3 +421,57 @@ test('files that are not draw.io diagrams are rejected with a plain message', ()
   assert.throws(() => fcc.generate('<a><b'), /XML/);
   assert.throws(() => fcc.generate(''), /XML|empty/);
 });
+
+// --- variables that are read but never declared -------------------------------
+
+test('a variable that an input shape reads is declared at the top of main, as int', () => {
+  const result = flow([
+    ['s', 'start', 'Start'], ['ask', 'io', 'input age, year'], ['say', 'io', 'print age + year'], ['e', 'end', 'End']
+  ], [['s', 'ask'], ['ask', 'say'], ['say', 'e']]);
+  expect(result, ['std::cin >> age >> year;', 'std::cout << age + year << \'\\n\';', 'return 0;']);
+  assert.deepEqual(result.declarations, ['    int age = 0;', '    int year = 0;']);
+  const lines = result.code.split('\n');
+  assert.ok(lines.indexOf('    int age = 0;') < lines.indexOf('    std::cin >> age >> year;'));
+  // The note points at the shape that reads the variable, so the panel can select it.
+  const notes = result.diagnostics.filter((d) => d.severity === 'note');
+  assert.equal(notes.length, 2);
+  assert.equal(notes[0].node, 'ask');
+  assert.match(notes[0].message, /"age" is read but no process box declares it/);
+});
+
+test('a variable compared with text is a std::string, and <string> is included', () => {
+  const result = flow([
+    ['s', 'start', 'Start'], ['ask', 'io', 'input word'], ['d', 'decision', 'word == "stop"?'],
+    ['say', 'io', 'print "bye "'], ['e', 'end', 'End']
+  ], [['s', 'ask'], ['ask', 'd'], ['d', 'ask', 'No'], ['d', 'say', 'Yes'], ['say', 'e']]);
+  expect(result, [
+    'do {',
+    '    std::cin >> word;',
+    '} while (word != "stop");',
+    'std::cout << "bye " << \'\\n\';',
+    'return 0;'
+  ]);
+  assert.deepEqual(result.declarations, ['    std::string word;']);
+  const lines = result.code.split('\n');
+  assert.deepEqual(lines.slice(2, 4), ['#include <iostream>', '#include <string>']);
+  // A decision that only closes the loop is not "unreachable".
+  assert.doesNotMatch(result.diagnostics.map((d) => d.message).join('\n'), /never be reached/);
+});
+
+test('a declaration in a process box wins, in any type, and no note is added', () => {
+  const result = flow([
+    ['s', 'start', 'Start'], ['d', 'process', 'double price = 0'], ['ask', 'io', 'input price'],
+    ['p', 'io', 'print price * 2'], ['e', 'end', 'End']
+  ], [['s', 'd'], ['d', 'ask'], ['ask', 'p'], ['p', 'e']]);
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.declarations, []);
+  assert.equal(result.diagnostics.filter((d) => d.severity === 'note').length, 0);
+  assert.match(result.code, /#include <iostream>\n\nint main/);
+});
+
+test('a copied "cin >> x" or "getline(cin, x)" in an input/output shape declares x too', () => {
+  const result = flow([
+    ['s', 'start', 'Start'], ['ask', 'io', 'cin >> count'], ['p', 'io', 'print count'], ['e', 'end', 'End']
+  ], [['s', 'ask'], ['ask', 'p'], ['p', 'e']]);
+  assert.deepEqual(result.declarations, ['    int count = 0;']);
+});

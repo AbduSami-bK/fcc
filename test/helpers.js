@@ -16,6 +16,14 @@ function flow(nodes, edges, spec) {
   return fcc.generate(xml, { name: 'test' });
 }
 
-const body = (result) => result.code.split('\n').slice(5, -2).join('\n');
+/*
+ * The lines inside main(), without the declarations FCC adds at its top:
+ * tests want to see the code that comes from the shapes.
+ */
+function body(result) {
+  const lines = result.code.split('\n');
+  const start = lines.indexOf('int main() {') + 1;
+  return lines.slice(start, -2).filter((line) => !result.declarations.includes(line)).join('\n');
+}
 
 module.exports = { flow, body, buildDrawio, fcc };

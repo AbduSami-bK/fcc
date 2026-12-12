@@ -237,8 +237,70 @@
     return wrapped ? wrapped[1] : `!(${text})`;
   }
 
+  const KEYWORDS = new Set(['return', 'if', 'else', 'while', 'for', 'do', 'switch', 'case', 'default',
+    'break', 'continue', 'goto', 'sizeof', 'new', 'delete', 'throw', 'try', 'catch', 'using',
+    'namespace', 'typedef', 'struct', 'class', 'enum', 'cin', 'cout', 'cerr', 'endl', 'this']);
+  // "int x = 1", "unsigned long n, m", "std::string s", "std::vector<int> v(10)": a type, then names.
+  const DECLARATION = /^((?:(?:const|constexpr|static|unsigned|signed|long|short)\s+)*)([A-Za-z_][\w:]*(?:<[^<>]*>)?)[\s&*]+(.+)$/;
+
+  /*
+   * The variables declared by statements: the first name of every declarator.
+   * Lines that are not declarations (assignments, calls, return ...) declare nothing.
+   */
+  function declaredNames(lines) {
+    const names = [];
+    for (const raw of lines) {
+      const match = DECLARATION.exec(raw.trim().replace(/;$/, ''));
+      if (!match || KEYWORDS.has(match[2])) continue;
+      for (const declarator of splitItems(match[3])) {
+        const id = /^[&*\s]*([A-Za-z_]\w*)/.exec(declarator);
+        if (id) names.push(id[1]);
+      }
+    }
+    return names;
+  }
+
+  /*
+   * The variables an input/output shape reads: the bare identifiers of its
+   * input lines, and the target of a copied "cin >> x" or "getline(cin, x)".
+   */
+  function inputVariables(lines, hint) {
+    const vars = [];
+    for (const raw of lines) {
+      const line = raw.trim().replace(/;$/, '');
+      if (RAW_IO.test(line)) {
+        const chained = />>\s*([A-Za-z_]\w*)/g;
+        let target = chained.exec(line);
+        while (target) { vars.push(target[1]); target = chained.exec(line); }
+        const line_ = /getline\s*\(\s*(?:std::)?cin\s*,\s*([A-Za-z_]\w*)/.exec(line);
+        if (line_) vars.push(line_[1]);
+        continue;
+      }
+      const match = /^([A-Za-z]+)\s*[:\-]?\s*(.*)$/.exec(line);
+      let verb = null;
+      if (match) {
+        if (INPUT_VERBS.has(match[1].toLowerCase())) verb = 'input';
+        else if (OUTPUT_VERBS.has(match[1].toLowerCase())) verb = 'output';
+      }
+      let mode = verb || ioMode([line], null);
+      if (hint) mode = hint;
+      if (mode !== 'input') continue;
+      for (const item of splitItems(verb ? match[2] : line)) {
+        if (IDENTIFIER.test(item)) vars.push(item);
+      }
+    }
+    return vars;
+  }
+
+  // True when a statement compares the variable with a string literal, so the variable is text.
+  function comparedWithString(name, statements) {
+    const pattern = new RegExp(`(^|[^\\w.])${name}\\s*(?:==|!=)\\s*("|')|("|')\\s*(?:==|!=)\\s*${name}(?![\\w])`);
+    return statements.some((text) => pattern.test(text));
+  }
+
   return {
     plainLines, processLines, splitItems, truthOf, ioMode, ioLines, condition, negate,
-    terminatorWord, START_WORDS, END_WORDS, asStatement, qualify
+    terminatorWord, START_WORDS, END_WORDS, asStatement, qualify, declaredNames, inputVariables,
+    comparedWithString
   };
 }));
