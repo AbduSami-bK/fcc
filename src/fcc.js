@@ -38,11 +38,20 @@
     return bytes;
   }
 
-  // A compressed draw.io page: base64 of a raw-deflate stream of UTF-8 XML.
+  // A compressed draw.io page: base64 of a raw-deflate stream of the
+  // URI-encoded XML (draw.io writes base64(deflateRaw(encodeURIComponent(xml)))).
+  function uriDecode(text) {
+    try {
+      return decodeURIComponent(text);
+    } catch (e) {
+      return text; // older writers stored the XML itself
+    }
+  }
+
   function decompress(text) {
-    const bytes = base64ToBytes(text);
-    if (zlib) return zlib.inflateRawSync(bytes).toString('utf8');
-    if (typeof pako !== 'undefined') return new TextDecoder('utf-8').decode(pako.inflateRaw(bytes));
+    const bytes = base64ToBytes(String(text).trim());
+    if (zlib) return uriDecode(zlib.inflateRawSync(bytes).toString('utf8'));
+    if (typeof pako !== 'undefined') return uriDecode(new TextDecoder('utf-8').decode(pako.inflateRaw(bytes)));
     throw new Error('This draw.io page is compressed and FCC has no inflater here (pako is not loaded). Save the file with "Editable diagram" ticked, or use the FCC helper in the browser.');
   }
 

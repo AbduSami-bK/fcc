@@ -400,7 +400,7 @@ test('a shape wrapped in <object> (as draw.io writes placeholders) is read too',
   expect(fcc.generate(xml, { name: 'wrapped' }), ['int x = 1;', 'return 0;']);
 });
 
-test('a compressed page (as draw.io saves by default) gives the same code', () => {
+test('a compressed page (as draw.io saves with Compressed on) gives the same code', () => {
   const plain = buildDrawio({
     name: 'Page-1',
     nodes: [{ id: 's', kind: 'start', text: 'Start', x: 40, y: 40 }, { id: 'a', kind: 'process', text: 'int x = 1', x: 40, y: 140 },
@@ -408,8 +408,11 @@ test('a compressed page (as draw.io saves by default) gives the same code', () =
     edges: [{ from: 's', to: 'a' }, { from: 'a', to: 'e' }]
   });
   const model = plain.slice(plain.indexOf('<mxGraphModel'), plain.indexOf('</mxGraphModel>') + '</mxGraphModel>'.length);
-  const compressed = `<mxfile><diagram id="p" name="Page-1">${zlib.deflateRawSync(Buffer.from(model, 'utf8')).toString('base64')}</diagram></mxfile>`;
+  // draw.io writes base64(deflateRaw(encodeURIComponent(xml))) (Graph.compress).
+  const pack = (text) => `<mxfile><diagram id="p" name="Page-1">${zlib.deflateRawSync(Buffer.from(text, 'utf8')).toString('base64')}</diagram></mxfile>`;
+  const compressed = pack(encodeURIComponent(model));
   assert.equal(fcc.generate(compressed).code, fcc.generate(plain).code);
+  assert.equal(fcc.generate(pack(model)).code, fcc.generate(plain).code); // older writers: no URI encoding
   assert.match(fcc.generate(compressed, { page: 0 }).code, /"Page-1"/);
   assert.throws(() => fcc.generate(compressed, { page: 'missing' }), /There is no page "missing"/);
 });
@@ -474,4 +477,38 @@ test('a copied "cin >> x" or "getline(cin, x)" in an input/output shape declares
     ['s', 'start', 'Start'], ['ask', 'io', 'cin >> count'], ['p', 'io', 'print count'], ['e', 'end', 'End']
   ], [['s', 'ask'], ['ask', 'p'], ['p', 'e']]);
   assert.deepEqual(result.declarations, ['    int count = 0;']);
+});
+
+// --- shape styles from draw.io's Flowchart palette ---------------------------
+
+test('the draw.io Flowchart palette shapes are recognised (start_1, manualInput, loop_limit, display, ...)', () => {
+  const P = 'strokeWidth=2;html=1;shape=mxgraph.flowchart.';
+  const cell = (id, style, value, extra = '') =>
+    `<mxCell id="${id}" value="${value}" style="${style}" vertex="1" parent="1"${extra}><mxGeometry width="80" height="40" as="geometry"/></mxCell>`;
+  const edge = (id, s, t, v = '') => `<mxCell id="${id}" value="${v}" edge="1" parent="1" source="${s}" target="${t}"><mxGeometry relative="1" as="geometry"/></mxCell>`;
+  const xml = `<mxfile><diagram name="p"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+    ${cell('s', P + 'start_1;whiteSpace=wrap;perimeter=ellipsePerimeter;', 'Start')}
+    ${cell('in', 'html=1;strokeWidth=2;shape=manualInput;boundedLbl=1;', 'input n')}
+    ${cell('l', P + 'loop_limit;whiteSpace=wrap;', 'n &gt; 0')}
+    ${cell('st', P + 'stored_data;whiteSpace=wrap;', 'print n')}
+    ${cell('d', P + 'document2;whiteSpace=wrap;size=0.25;', 'n--')}
+    ${cell('out', P + 'display;whiteSpace=wrap;', 'print &quot;done&quot;')}
+    ${cell('e', P + 'terminator;whiteSpace=wrap;', 'End')}
+    ${edge('a', 's', 'in')}${edge('b', 'in', 'l')}${edge('c', 'l', 'st', 'Yes')}${edge('f', 'l', 'out', 'No')}
+    ${edge('g', 'st', 'd')}${edge('h', 'd', 'l')}${edge('i', 'out', 'e')}
+  </root></mxGraphModel></diagram></mxfile>`;
+  const result = fcc.generate(xml);
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics, null, 1));
+  assert.equal(result.diagnostics.filter((d) => d.level === 'warning').length, 0, JSON.stringify(result.diagnostics));
+  assert.match(result.code, /std::cin >> n;\n\s*while \(n > 0\) \{\n\s*std::cout << n << '\\n';\n\s*n--;\n\s*\}\n\s*std::cout << "done" << '\\n';/);
+});
+
+test('a page name cannot break out of the header comment', () => {
+  const xml = buildDrawio({
+    name: 'x\nint evil = 1;',
+    nodes: [{ id: 's', kind: 'start', text: 'Start', x: 40, y: 40 }, { id: 'e', kind: 'end', text: 'End', x: 40, y: 140 }],
+    edges: [{ from: 's', to: 'e' }]
+  });
+  const code = fcc.generate(xml, { name: 'x\nint evil = 1;' }).code;
+  assert.doesNotMatch(code, /^int evil/m);
 });

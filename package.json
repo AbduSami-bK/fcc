@@ -4,13 +4,16 @@
   "description": "FCC (Flow-Chart-to-C++): turn draw.io flowcharts into C++17, compiled locally with g++",
   "private": true,
   "license": "UNLICENSED",
-  "bin": { "fcc": "bin/fcc.js" },
-  "engines": { "node": ">=18" },
+  "bin": {
+    "fcc": "bin/fcc.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "node test/check-samples.js",
     "samples": "node tools/build-samples.js",
-    "setup": "node helper/setup-drawio.js",
-    "start": "node helper/server.js"
+    "shapes": "python3 tools/make-shapes-sample.py"
   }
 }

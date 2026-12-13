@@ -6,3 +6,4 @@ out/
 
 # the draw.io web app downloaded by `npm run setup` (about 200 MB extracted)
 vendor/
+build-test/

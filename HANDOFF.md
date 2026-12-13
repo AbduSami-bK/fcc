@@ -1,8 +1,7 @@
 # FCC handoff log
 
 Implementer: GLM, branch `glm/mvp`. Newest entries last. Times are PKT
-(`TZ=Asia/Karachi date`). Netwatch work is logged on Bludger in
-`/home/abs-projects/netwatch-glm/docs/HANDOFF.md`.
+(`TZ=Asia/Karachi date`).
 
 ## What FCC is
 
@@ -72,5 +71,11 @@ FCC (Flow-Chart-to-C++) turns a draw.io flowchart into C++17:
 
 ## Open questions
 
-- None blocking. TEST_NIC for netwatch: `docs/BLUDGER.md` on Bludger records
-  `enp65s0f0np0` (0000:41:00.0); the implementer never binds it.
+- None blocking.
+
+## 2026-12-13: release (Claude)
+
+GLM's quota ran out after the CLI. Claude reviewed the branch (`REVIEW.md`),
+fixed what the review found, added `samples/shapes.drawio`, checked the
+output with the draw.io desktop app, and wrote the README. The helper and the
+plugin (next steps 2 and 3) are still open.

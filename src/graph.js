@@ -35,20 +35,25 @@
     const map = parseStyle(style);
     const shape = typeof map.shape === 'string' ? map.shape.toLowerCase() : '';
     const first = String(style || '').split(';')[0].trim().toLowerCase();
-    const short = shape.split('.').pop();
-    const is = (...names) => names.includes(short) || names.includes(first);
-    if (is('terminator', 'startstate', 'endstate', 'ellipse')) return 'terminator';
+    // draw.io names the same shape in several ways: manualInput, mxgraph.flowchart.manual_input,
+    // loop_limit, start_1, document2, on-page_reference. Compare without case, '_', '-' or a digit suffix.
+    const norm = (name) => name.replace(/[_\-]/g, '').replace(/\d+$/, '');
+    const short = norm(shape.split('.').pop());
+    const firstNorm = norm(first);
+    const is = (...names) => names.includes(short) || names.includes(firstNorm);
+    if (is('terminator', 'startstate', 'endstate', 'ellipse', 'start', 'end')) return 'terminator';
     if (is('rhombus', 'decision', 'hexagon', 'preparation', 'looplimit')) return 'decision';
-    if (is('parallelogram', 'data', 'manualinput', 'display', 'storeddata', 'datastorage', 'inputoutput')) return 'io';
+    if (is('parallelogram', 'data', 'manualinput', 'display', 'storeddata', 'datastorage', 'inputoutput',
+      'database', 'directdata', 'sequentialdata')) return 'io';
     if (is('text', 'note', 'label', 'swimlane', 'group', 'table', 'umlactor', 'actor', 'image', 'edgelabel')) return 'decor';
-    if (is('process', 'document', 'internalstorage', 'card', 'punchedtape', 'delay', 'manualoperation',
+    if (is('process', 'document', 'multidocument', 'tape', 'internalstorage', 'card', 'punchedtape', 'delay', 'manualoperation',
       'predefinedprocess', 'subroutine', 'offpageconnector', 'onpagereference')) return 'process';
     if (shape !== '') return 'unknown';
     return 'process';
   }
 
   function ioHintOf(style) {
-    const short = String(parseStyle(style).shape || '').toLowerCase().split('.').pop();
+    const short = String(parseStyle(style).shape || '').toLowerCase().split('.').pop().replace(/[_\-]/g, '');
     if (short === 'manualinput') return 'input';
     if (short === 'display') return 'output';
     return null;
