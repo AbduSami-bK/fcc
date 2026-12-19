@@ -35,8 +35,9 @@ test('a message from another file, or outside the usual form, does not point at 
     'collect2: error: ld returned 1 exit status',
     'main.cpp:3:5: note: declared here'
   ].join('\n');
+  // The text of the other file stays (the command line shows it); elsewhere marks it for the helper.
   assert.deepEqual(parseDiagnostics(stderr, true), [
-    { severity: 'error', line: 0, column: 0, text: '/usr/include/c++/15/bits/stl_vector.h:1236: no matching function' },
+    { severity: 'error', line: 0, column: 0, text: '/usr/include/c++/15/bits/stl_vector.h:1236: no matching function', elsewhere: true },
     { severity: 'error', line: 0, column: 0, text: '/usr/bin/ld: cannot find -lfoo' },
     { severity: 'error', line: 0, column: 0, text: 'collect2: error: ld returned 1 exit status' },
     { severity: 'note', line: 3, column: 5, text: 'declared here' }

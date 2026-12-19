@@ -25,13 +25,13 @@ function parseDiagnostics(text, failed) {
   for (const raw of text.split('\n')) {
     const match = DIAGNOSTIC.exec(raw);
     if (match) {
-      const inSource = path.basename(match[1]) === 'main.cpp';
-      messages.push({
-        severity: match[4] === 'fatal error' ? 'error' : match[4],
-        line: inSource ? Number(match[2]) : 0,
-        column: inSource ? Number(match[3]) : 0,
-        text: inSource ? match[5] : `${match[1]}:${match[2]}: ${match[5]}`
-      });
+      const severity = match[4] === 'fatal error' ? 'error' : match[4];
+      if (path.basename(match[1]) === 'main.cpp') {
+        messages.push({ severity, line: Number(match[2]), column: Number(match[3]), text: match[5] });
+      } else {
+        // elsewhere: the text names the other file and may quote it (see server.js).
+        messages.push({ severity, line: 0, column: 0, text: `${match[1]}:${match[2]}: ${match[5]}`, elsewhere: true });
+      }
     } else if (failed && OTHER_ERROR.test(raw)) {
       messages.push({ severity: 'error', line: 0, column: 0, text: raw.trim() });
     }
@@ -46,8 +46,9 @@ function parseDiagnostics(text, failed) {
 /*
  * options: cxx (compiler, default g++ or $CXX), timeoutMs (default 15000),
  *          dir (a directory the caller owns: the program is left there as "program")
- * -> { ok, status, messages: [{ severity, line, column, text }], program }
- *    line is 0 for a message that does not point into the generated file.
+ * -> { ok, status, messages: [{ severity, line, column, text, elsewhere? }], program }
+ *    line is 0 for a message that does not point into the generated file; such a
+ *    message has elsewhere: true when g++ located it in another file.
  */
 function compile(code, options) {
   const settings = options || {};

@@ -1,0 +1,383 @@
+#!/usr/bin/env node
+/*
+ * server.js - the FCC helper: a small local server for the draw.io plugin.
+ *
+ *   node helper/server.js [--port 8631] [--save-dir out] [--open]
+ *
+ * It listens on the loopback interface only and serves
+ *   GET  /...                    the draw.io web app from vendor/ (setup-drawio.js),
+ *                                with the FCC plugin switched on
+ *   GET  /plugins/fcc.js         the plugin: src/*.js and plugin/plugin.js in one file
+ *   POST /compile    { code }    compiled with g++  ->  { ok, messages }
+ *   POST /save   { name, code }  written as <save-dir>/<name>.cpp  ->  { path }
+ *
+ * Any web page can send a request to 127.0.0.1 (REVIEW.md), so the two POST
+ * routes answer the draw.io that this helper serves only, and they give out
+ * less than g++ says: a message about another file than the generated code
+ * could quote that file.
+ */
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const { compile } = require('./compile');
+
+const ROOT = path.join(__dirname, '..');
+const PLUGIN = '/plugins/fcc.js';
+// Each file uses the ones before it, so the order is fixed.
+const PLUGIN_PARTS = ['src/labels.js', 'src/structure.js', 'src/graph.js', 'src/generate.js', 'src/xml.js', 'src/fcc.js', 'plugin/plugin.js'];
+const ADDRESSES = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/; // the Host header of a page on this machine
+const HOSTS = /^(127\.0\.0\.1|localhost|::1)$/; // what --host may be
+const BODY_LIMIT = 512 * 1024;
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.map': 'application/json; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.gif': 'image/gif', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon', '.webp': 'image/webp', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm'
+};
+
+const HELP = `usage: node helper/server.js [options]
+
+Serves draw.io with the FCC panel, and compiles for it with g++.
+
+  --port N         the port (default: 8631; 0 picks a free one)
+  --save-dir DIR   where the generated .cpp is written (default: out)
+  --host NAME      127.0.0.1, localhost or ::1 (default: 127.0.0.1)
+      --open       open draw.io in the browser
+  -h, --help       show this text
+`;
+
+/*
+ * Appended to draw.io's js/PostConfig.js, the file it runs after the app is
+ * loaded and before it starts, for whatever a deployment adds. ?p= only takes
+ * the plugins in App.pluginRegistry, so FCC is put there.
+ */
+const POST_CONFIG_ADDITION = `
+// Added by the FCC helper: the FCC panel is loaded unless the URL says otherwise
+// (?p= for no plugins, ?p=<ids> for other plugins).
+(function()
+{
+	App.pluginRegistry.fcc = 'plugins/fcc.js';
+
+	if (urlParams['plugins'] != '0' && urlParams['offline'] != '1')
+	{
+		var fccWanted = !('p' in urlParams) ||
+			urlParams['p'].split(';').indexOf('fcc') >= 0;
+
+		if (App.DrawPlugins != null)
+		{
+			// The app is up already: hand the plugin to it now.
+			if (fccWanted)
+			{
+				App.loadPlugins(['fcc']);
+			}
+		}
+		else if (!('p' in urlParams))
+		{
+			// The app is not up yet: it reads the list when it loads its plugins.
+			urlParams['p'] = 'fcc';
+		}
+	}
+})();
+`;
+
+function parseArgs(argv) {
+  const options = { port: 8631, host: '127.0.0.1', saveDir: 'out', open: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') options.help = true;
+    else if (arg === '--open') options.open = true;
+    else if (['--port', '--save-dir', '--host'].includes(arg)) {
+      const value = argv[++i];
+      if (value === undefined || value === '') throw new Error(`${arg} needs a value`);
+      if (arg === '--port') {
+        if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error('--port needs a number from 0 to 65535');
+        options.port = Number(value);
+      } else options[arg === '--host' ? 'host' : 'saveDir'] = value;
+    } else throw new Error(`unknown option ${arg}`);
+  }
+  return options;
+}
+
+// Without comments: a path in a comment is not a path.
+const withoutComments = (code) => code
+  .replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\*[^]*?\*\/|\/\/[^\n]*/g, (all, literal) => literal || ' ');
+
+// What makes the compiler open a file by its path, or test whether one is
+// there. The compile directory is empty, so a quoted include by plain name
+// never finds anything; one with a path could reach a file.
+function refusal(code) {
+  const text = withoutComments(code);
+  const directive = /^[ \t]*#[ \t]*(include_next|embed)\b/m.exec(text);
+  if (directive) return `#${directive[1]}`;
+  if (/\b__has_(include|include_next|embed)\b/.test(text)) return '__has_include, which looks for a file';
+  const include = /^[ \t]*#[ \t]*include[ \t]*(<[^>\n]*>|"[^"\n]*"|[^\n]*)/gm;
+  let match = include.exec(text);
+  for (; match; match = include.exec(text)) {
+    const what = match[1];
+    if (what.startsWith('<')) {
+      if (/^<\/|\/\.\.\//.test(what)) return `#include ${what}`;
+    } else if (!/^"[A-Za-z0-9_][A-Za-z0-9_.-]*"$/.test(what)) {
+      return `#include ${what.trim()}`; // a path, or a name that is not written out
+    }
+  }
+  return null;
+}
+
+const ELSEWHERE = 'The compiler reports a problem in a file that the code includes. '
+  + 'The helper does not pass on messages from other files.';
+
+// What g++ said, as the plugin gets it.
+function publicMessage(message) {
+  return message.elsewhere
+    ? { severity: message.severity, line: 0, column: 0, text: ELSEWHERE }
+    : { severity: message.severity, line: message.line, column: message.column, text: message.text };
+}
+
+// The name of a saved file: the title of the diagram or of the page, with
+// what a file name should not have replaced.
+function fileStem(title) {
+  return String(title)
+    .replace(/\.(drawio|xml|dio)$/i, '')
+    .replace(/[^\w .-]+/g, '_')
+    .replace(/^[.\-_ ]+/, '')
+    .replace(/[ .]+$/, '')
+    .slice(0, 64) || 'flowchart';
+}
+
+function createServer(options) {
+  const settings = options || {};
+  // Real paths, for the comparison with the files that are asked for.
+  const vendorDir = fs.realpathSync(path.resolve(settings.vendorDir || path.join(ROOT, 'vendor')));
+  const saveDir = path.resolve(settings.saveDir || path.join(ROOT, 'out'));
+  fs.mkdirSync(saveDir, { recursive: true });
+
+  const reply = (response, status, body, headers) => {
+    response.writeHead(status, Object.assign({
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin'
+    }, headers || {}));
+    response.end(body);
+  };
+  const replyJson = (response, status, value) => reply(response, status, `${JSON.stringify(value)}\n`, { 'Content-Type': 'application/json; charset=utf-8' });
+
+  // A request from this helper's own pages. A page on another site that points
+  // its requests here (DNS rebinding) has another name in its Host header.
+  const fromOwnPages = (request) => {
+    const host = request.headers.host || '';
+    return ADDRESSES.test(host) && request.headers.origin === `http://${host}`;
+  };
+
+  function readJson(request) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let length = 0;
+      request.on('data', (chunk) => {
+        length += chunk.length;
+        if (length <= BODY_LIMIT) chunks.push(chunk); // past the limit the rest is read and dropped
+      });
+      request.on('error', () => reject({ status: 400, error: 'The request broke off.' }));
+      request.on('end', () => {
+        if (length > BODY_LIMIT) {
+          reject({ status: 413, error: 'The code is too long for the helper.' });
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (e) {
+          reject({ status: 400, error: 'The body is not JSON.' });
+        }
+      });
+    });
+  }
+
+  const plugin = (response) => reply(response, 200,
+    `${PLUGIN_PARTS.map((file) => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n;\n')}\n`,
+    { 'Content-Type': 'text/javascript; charset=utf-8' });
+
+  async function compileRequest(request, response) {
+    const body = await readJson(request);
+    if (!body || typeof body.code !== 'string') throw { status: 400, error: 'Send { code: "the C++" }.' };
+    const refused = refusal(body.code);
+    if (refused) throw { status: 400, error: `The helper compiles code that needs no other file. Refused: ${refused}.` };
+    const built = compile(body.code);
+    replyJson(response, 200, { ok: built.ok, status: built.status, messages: built.messages.map(publicMessage) });
+  }
+
+  async function saveRequest(request, response) {
+    const body = await readJson(request);
+    if (!body || typeof body.code !== 'string' || typeof body.name !== 'string') throw { status: 400, error: 'Send { name: "the title", code: "the C++" }.' };
+    const target = path.join(saveDir, `${fileStem(body.name)}.cpp`);
+    let existing = null;
+    try {
+      existing = fs.lstatSync(target);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    // Not a regular file: a link or a directory is left alone.
+    if (existing && !existing.isFile()) throw { status: 409, error: `${path.basename(target)} exists and is not a regular file, so it was not replaced.` };
+    const temporary = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, body.code);
+    fs.renameSync(temporary, target);
+    replyJson(response, 200, { path: target });
+  }
+
+  function serve(pathname, request, response) {
+    const parts = pathname === '/' ? ['index.html'] : pathname.split('/').filter((part) => part !== '');
+    const inside = parts.length > 0 && parts.every((part) => part !== '.' && part !== '..' && !/[\\\0]/.test(part));
+    const served = inside && !/^(web-inf|meta-inf)$/i.test(parts[0]);
+    if (!served) {
+      reply(response, 404, 'Not found.\n', { 'Content-Type': 'text/plain; charset=utf-8' });
+      return;
+    }
+    const notFound = () => reply(response, 404, 'Not found.\n', { 'Content-Type': 'text/plain; charset=utf-8' });
+    // Real paths on both sides: a link inside vendor/ must not lead out of it.
+    fs.realpath(path.join(vendorDir, ...parts), (error, real) => {
+      if (error || !(real + path.sep).startsWith(vendorDir + path.sep)) {
+        notFound();
+        return;
+      }
+      fs.stat(real, (error, info) => {
+        if (error || !info.isFile()) {
+          notFound();
+          return;
+        }
+        if (parts.join('/') === 'js/PostConfig.js') {
+          reply(response, 200, fs.readFileSync(real, 'utf8') + POST_CONFIG_ADDITION, { 'Content-Type': TYPES['.js'] });
+          return;
+        }
+        const modified = info.mtime.toUTCString();
+        const headers = {
+          'Content-Type': TYPES[path.extname(real).toLowerCase()] || 'application/octet-stream',
+          'Last-Modified': modified
+        };
+        // The browser asks again each time; the file is small and close.
+        if (request.headers['if-modified-since'] === modified) {
+          response.writeHead(304, headers);
+          response.end();
+          return;
+        }
+        response.writeHead(200, Object.assign(headers, {
+          'Content-Length': info.size,
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+          'Cross-Origin-Resource-Policy': 'same-origin'
+        }));
+        if (request.method === 'HEAD') {
+          response.end();
+          return;
+        }
+        const stream = fs.createReadStream(real);
+        stream.on('error', () => response.destroy());
+        stream.pipe(response);
+      });
+    });
+  }
+
+  async function handle(request, response) {
+    let pathname;
+    try {
+      pathname = decodeURIComponent(new URL(request.url, 'http://fcc').pathname);
+    } catch (e) {
+      throw { status: 400, error: 'The request has a bad path.' };
+    }
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (pathname === PLUGIN) {
+        plugin(response);
+        return;
+      }
+      if (pathname === '/compile' || pathname === '/save') throw { status: 405, error: 'Use POST.' };
+      serve(pathname, request, response);
+      return;
+    }
+    if (pathname === '/compile' || pathname === '/save') {
+      if (request.method !== 'POST') throw { status: 405, error: 'Use POST.' };
+      if (!fromOwnPages(request)) throw { status: 403, error: 'The helper answers the draw.io it serves only.' };
+      if (pathname === '/compile') await compileRequest(request, response);
+      else await saveRequest(request, response);
+      return;
+    }
+    throw { status: 404, error: 'Not found.' };
+  }
+
+  return http.createServer((request, response) => {
+    handle(request, response).catch((e) => {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      const known = e && e.status;
+      replyJson(response, known ? e.status : 500, { error: known ? e.error : `The helper failed: ${e.message}` });
+    });
+  });
+}
+
+function startServer(options) {
+  const settings = options || {};
+  const host = settings.host || '127.0.0.1';
+  const port = settings.port === undefined ? 8631 : settings.port;
+  const vendorDir = settings.vendorDir || path.join(ROOT, 'vendor');
+  return new Promise((resolve, reject) => {
+    if (!HOSTS.test(host)) {
+      reject(new Error(`"${host}" is not on this machine. The helper listens on 127.0.0.1, localhost or ::1 only.`));
+      return;
+    }
+    if (!fs.existsSync(path.join(vendorDir, 'index.html'))) {
+      reject(new Error(settings.vendorDir
+        ? `there is no draw.io in ${vendorDir} (no index.html).`
+        : 'draw.io is not in vendor/ yet. Run: npm run setup'));
+      return;
+    }
+    const server = createServer(settings);
+    server.once('error', (e) => reject(e.code === 'EADDRINUSE'
+      ? new Error(`port ${port} is in use. Is the helper running already? Choose another with --port.`)
+      : e));
+    server.listen(port, host, () => resolve(server));
+  });
+}
+
+// The default browser of this computer.
+function openBrowser(url) {
+  const [command, args] = process.platform === 'darwin' ? ['open', [url]]
+    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+  const browser = spawn(command, args, { stdio: 'ignore', detached: true });
+  browser.on('error', () => {}); // the address is printed as well
+  browser.unref();
+}
+
+async function main(argv) {
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (e) {
+    process.stderr.write(`fcc-helper: ${e.message}\n\n${HELP}`);
+    return 2;
+  }
+  if (options.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  let server;
+  try {
+    server = await startServer({ port: options.port, host: options.host, saveDir: options.saveDir });
+  } catch (e) {
+    process.stderr.write(`fcc-helper: ${e.message}\n`);
+    return 1;
+  }
+  const url = `http://${options.host === '::1' ? '[::1]' : options.host}:${server.address().port}/`;
+  process.stdout.write(`FCC helper ${require('../package.json').version}
+  draw.io with the FCC panel:  ${url}
+  generated C++ is saved in:   ${path.resolve(options.saveDir)}
+  Stop it with Ctrl+C.\n`);
+  if (options.open) openBrowser(url);
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then((status) => { process.exitCode = status; });
+}
+
+module.exports = { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION };
