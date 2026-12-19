@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('zlib');
-const { readArchive } = require('../helper/zip');
+const { readArchive, crc32 } = require('../helper/zip');
 const { zipOf } = require('./helpers');
 
 test('stored and deflated entries come back in the order of the archive', () => {
@@ -48,6 +48,31 @@ test('a damaged archive is refused', () => {
   assert.throws(() => readArchive(short), /size is wrong/);
 });
 
-test('a wrong checksum is refused', { skip: zlib.crc32 ? false : 'zlib.crc32 needs Node 22' }, () => {
+test('a wrong checksum is refused', () => {
   assert.throws(() => readArchive(zipOf([{ name: 'a', data: 'abc', crc: 1 }])), /checksum is wrong/);
+});
+
+test('the checksum is the one of ZIP, on every Node that package.json allows', () => {
+  // The test vector of CRC-32, and nothing.
+  assert.equal(crc32(Buffer.from('123456789')), 0xcbf43926);
+  assert.equal(crc32(Buffer.alloc(0)), 0);
+  if (typeof zlib.crc32 === 'function') {
+    const text = Buffer.from('FCC, a flowchart to C++, with ünïcödé');
+    assert.equal(crc32(text), zlib.crc32(text));
+  }
+});
+
+test('a record that points past the end of the archive is refused, not a crash', () => {
+  const archive = zipOf([{ name: 'a', data: 'abc' }, { name: 'b', data: 'defgh' }]);
+  const central = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  const end = archive.length - Buffer.byteLength('a comment') - 22;
+  const damaged = (at, bytes, value) => {
+    const copy = Buffer.from(archive);
+    copy[`writeUInt${bytes * 8}LE`](value, at);
+    // Not the RangeError of a read past the buffer: an Error that says what is wrong.
+    assert.throws(() => readArchive(copy), (error) => error.code === undefined && /points past its end/.test(error.message));
+  };
+  damaged(end + 16, 4, 0x7fffffff); // where the central directory is said to be
+  damaged(central + 42, 4, 0x7ffffff0); // where the first local header is said to be
+  damaged(central + 28, 2, 0xffff); // a name longer than the archive
 });

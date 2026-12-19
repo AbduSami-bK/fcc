@@ -66,7 +66,16 @@ function download(url, hops = 0) {
     const request = https.get(url, (response) => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
         response.resume();
-        resolve(download(new URL(response.headers.location, url).href, hops + 1));
+        // A redirect may carry no address, or a text that is no address: an error, not a crash.
+        const location = response.headers.location;
+        let next = null;
+        try {
+          next = location ? new URL(location, url) : null;
+        } catch (e) {
+          next = null;
+        }
+        if (next) resolve(download(next.href, hops + 1));
+        else reject(new Error(`${url} answers ${response.statusCode} without an address to go to.`));
       } else if (response.statusCode !== 200) {
         response.resume();
         reject(new Error(response.statusCode === 404

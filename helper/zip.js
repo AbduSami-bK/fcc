@@ -16,8 +16,28 @@ const CENTRAL = 0x02014b50; // one entry of the central directory
 const LOCAL = 0x04034b50; // the header in front of each file's data
 const DESCRIPTOR = Buffer.from([0x50, 0x4b, 0x07, 0x08]); // sizes written after the data
 
-const u16 = (buffer, at) => buffer.readUInt16LE(at);
-const u32 = (buffer, at) => buffer.readUInt32LE(at);
+// A read that would run past the end means that the archive is cut short.
+function need(buffer, at, bytes) {
+  if (!Number.isInteger(at) || at < 0 || at + bytes > buffer.length) {
+    throw new Error('This is not a whole ZIP archive: a record points past its end.');
+  }
+  return at;
+}
+const u16 = (buffer, at) => buffer.readUInt16LE(need(buffer, at, 2));
+const u32 = (buffer, at) => buffer.readUInt32LE(need(buffer, at, 4));
+
+// CRC-32 as ZIP has it. zlib.crc32 is there from Node 20.15 and 22.2; package.json allows Node 18.
+const CRC_TABLE = new Uint32Array(256).map((none, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(data) {
+  let crc = 0xffffffff;
+  for (const byte of data) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+const checksum = (data) => (typeof zlib.crc32 === 'function' ? zlib.crc32(data) : crc32(data));
 
 // The last record of the archive: found by its length, so a comment is allowed.
 function endRecord(buffer) {
@@ -36,8 +56,10 @@ function centralDirectory(buffer) {
   const entries = [];
   let at = u32(buffer, end + 16);
   for (let i = 0, count = u16(buffer, end + 10); i < count; i++) {
+    need(buffer, at, 46);
     if (u32(buffer, at) !== CENTRAL) throw new Error(`The central directory of the ZIP archive is damaged (entry ${i + 1}).`);
     const nameLength = u16(buffer, at + 28);
+    need(buffer, at + 46, nameLength);
     entries.push({
       name: buffer.toString('utf8', at + 46, at + 46 + nameLength),
       flags: u16(buffer, at + 8),
@@ -66,6 +88,7 @@ function readArchive(buffer) {
     checkName(entry.name);
     if (entry.name.endsWith('/')) continue;
     if (((entry.attributes >>> 16) & 0o170000) === 0o120000) throw new Error(`"${entry.name}" is a link, which is not unpacked.`);
+    need(buffer, entry.local, 30);
     if (u32(buffer, entry.local) !== LOCAL) throw new Error(`"${entry.name}" is damaged (its local header is missing).`);
 
     // The sizes in front of the data may be zero; the central directory has them.
@@ -76,16 +99,17 @@ function readArchive(buffer) {
       if (after < 0) throw new Error(`"${entry.name}" is damaged (the end of its data was not found).`);
       packed = after - start;
     }
+    need(buffer, start, packed);
     const data = buffer.subarray(start, start + packed);
     let content = data;
     if (entry.method === 8) content = zlib.inflateRawSync(data);
     else if (entry.method !== 0) throw new Error(`"${entry.name}" uses a compression method that is not supported.`);
     if (content.length !== entry.size) throw new Error(`"${entry.name}" is damaged (its size is wrong).`);
     // The checksum is of the content, not of the packed data.
-    if (typeof zlib.crc32 === 'function' && zlib.crc32(content) !== entry.crc) throw new Error(`"${entry.name}" is damaged (its checksum is wrong).`);
+    if (checksum(content) !== entry.crc) throw new Error(`"${entry.name}" is damaged (its checksum is wrong).`);
     files.push({ name: entry.name, data: content });
   }
   return files;
 }
 
-module.exports = { readArchive };
+module.exports = { readArchive, crc32 };

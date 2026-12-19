@@ -1,6 +1,7 @@
 'use strict';
 const fcc = require('../src/fcc');
 const zlib = require('zlib');
+const { crc32 } = require('../helper/zip');
 const { buildDrawio } = require('../tools/drawio');
 
 /*
@@ -37,7 +38,7 @@ function zipOf(entries) {
   for (const entry of entries) {
     const raw = Buffer.from(entry.data);
     const data = entry.deflate ? zlib.deflateRawSync(raw) : raw;
-    const crc = entry.crc !== undefined ? entry.crc : zlib.crc32 ? zlib.crc32(raw) : 0;
+    const crc = entry.crc !== undefined ? entry.crc : crc32(raw);
     const name = Buffer.from(entry.name);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
