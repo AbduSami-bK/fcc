@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
-const { compile, parseDiagnostics } = require('../helper/compile');
+const { compile, parseDiagnostics, includeTrace } = require('../helper/compile');
 
 const hasGxx = spawnSync('g++', ['--version']).status === 0;
 const skip = hasGxx ? false : 'g++ is not installed';
@@ -78,4 +78,27 @@ test('with a directory of the caller the program is kept there', { skip }, () =>
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the include trace is read from what the compiler wrote, and from nothing else', () => {
+  const stderr = ['. /usr/include/c++/16/iostream', '.. /usr/include/stdio.h', 'main.cpp:3:1: error: expected ;',
+    'Multiple include guards may be useful for:', '    3 | .. this is source code, quoted'].join('\n');
+  assert.deepEqual(includeTrace(stderr), ['/usr/include/c++/16/iostream', '/usr/include/stdio.h']);
+});
+
+test('the compiler can be asked to name every file it opens as an include', { skip }, () => {
+  const { includeDirs, within } = require('../helper/server');
+  assert.deepEqual(compile('int main() {}', { traceIncludes: true }).headers, []);
+  const system = compile('#include <iostream>\nint main() {}\n', { traceIncludes: true });
+  assert.equal(system.ok, true);
+  const dirs = includeDirs('g++');
+  assert.ok(dirs.length > 0, 'the compiler says where it looks for headers');
+  assert.ok(system.headers.length > 20, `${system.headers.length} headers`);
+  assert.ok(system.headers.every((file) => dirs.some((dir) => within(dir, file))), system.headers.join('\n'));
+  // A file reached by its path, or by a parent path; one that is not there opens nothing.
+  assert.deepEqual(compile('#include </etc/hosts>\n', { traceIncludes: true }).headers, [fs.realpathSync('/etc/hosts')]);
+  assert.deepEqual(compile('#include <../../../../etc/hosts>\n', { traceIncludes: true }).headers, [fs.realpathSync('/etc/hosts')]);
+  assert.deepEqual(compile('#include </no/such/file>\n', { traceIncludes: true }).headers, []);
+  // Not asked: the compiler runs as before.
+  assert.deepEqual(compile('#include <iostream>\nint main() {}\n').headers, []);
 });

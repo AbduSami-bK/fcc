@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const { execFileSync, spawnSync } = require('child_process');
-const { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION } = require('../helper/server');
+const { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION, includeDirs, within, strays } = require('../helper/server');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = 'src/labels.js'; // the first file of the plugin
@@ -168,11 +168,25 @@ test('compile refuses code that would make g++ open a file, and bad requests', a
   for (const [code, what] of [
     ['#include "/etc/passwd"\nint main() {}', '#include "/etc/passwd"'],
     ['#define P "/etc/passwd"\n#include P', '#include P'],
-    ['int main() {}\n// fine\n#if __has_include("/etc/passwd")\n#error there\n#endif', '__has_include']
+    ['int main() {}\n// fine\n#if __has_include("/etc/passwd")\n#error there\n#endif', '__has_include'],
+    // Found by two reviews of 20 Dec: written in ways the first version of the check did not read.
+    ['#inc\\\nlude "/etc/passwd"', '#include "/etc/passwd"'], // a spliced line
+    ['%:include </etc/passwd>', '#include </etc/passwd>'], // the digraph for #
+    ['??=include </etc/passwd>', '#include </etc/passwd>'], // the trigraph for # (compilers before C++17)
+    ['#include <../etc/passwd>', '#include <../etc/passwd>'], // a parent path, in angle brackets
+    // And the ways found while fixing those.
+    ['#define X include\n#X </etc/passwd>', '#X'], // a directive named through a macro
+    ['#define P(a,b) a##b\n#if P(__has_,include)("/etc/passwd")\n#endif', '__has_'], // pasted together
+    ['#pragma GCC dependency "/etc/passwd"', '#pragma'],
+    ['#if 0\n#endif', '#if'],
+    ['#import <stdio.h>', '#import'],
+    ['#embed "x.bin"', '#embed'],
+    ['#include <..\\etc\\passwd>', '#include <..\\etc\\passwd>'],
+    ['#include "a/../b.h"', '#include "a/../b.h"']
   ]) {
     const answer = await f.post('/compile', { code });
     assert.equal(answer.status, 400, code);
-    assert.match(JSON.parse(answer.text).error, new RegExp(`Refused: .*${what.replace(/[()"]/g, '.')}`));
+    assert.ok(JSON.parse(answer.text).error.includes(`Refused: ${what}`), `${answer.text} names ${what}`);
   }
   assert.equal((await f.post('/compile', 'not json')).status, 400);
   assert.equal((await f.post('/compile', {})).status, 400);
@@ -203,6 +217,38 @@ test('save writes <name>.cpp where the helper was told, and says where', async (
   assert.equal((await f.post('/save', { name: 'x', code: 7 })).status, 400);
   // fileStem: the title without what a file name should not have.
   assert.deepEqual(['flow chart.drawio', 'Page-1', '../../etc/passwd', '  ', 'a/b\\c.cpp'].map(fileStem), ['flow chart', 'Page-1', 'etc_passwd', 'flowchart', 'a_b_c.cpp']);
+});
+
+test('saving does not follow a link planted where the helper writes, and leaves nothing behind', async (t) => {
+  const f = await fixture(t, APP);
+  const elsewhere = path.join(f.root, 'elsewhere.txt');
+  fs.writeFileSync(elsewhere, 'was here');
+  // The name the helper once wrote through: <target>.<pid>.tmp, there for anyone to know.
+  const planted = path.join(f.out, 'x.cpp.' + process.pid + '.tmp');
+  fs.symlinkSync(elsewhere, planted);
+  const answer = await f.post('/save', { name: 'x', code: 'int main() {}' });
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(fs.readFileSync(path.join(f.out, 'x.cpp'), 'utf8'), 'int main() {}');
+  assert.equal(fs.readFileSync(elsewhere, 'utf8'), 'was here');
+  assert.deepEqual(fs.readdirSync(f.out).filter((name) => name.endsWith('.tmp')), [path.basename(planted)], 'nothing of the helper is left');
+  // The saved file has the permissions of any file of this user, not those of the temporary one.
+  assert.equal(fs.statSync(path.join(f.out, 'x.cpp')).mode & 0o777, 0o666 & ~process.umask());
+});
+
+test('code with a system header compiles as before, and the helper knows a system header from any other file', { skip: needsGxx }, async (t) => {
+  const f = await fixture(t, APP);
+  const answer = JSON.parse((await f.post('/compile', { code: '#include <iostream>\nint main() { std::cout << 1; }\n' })).text);
+  assert.equal(answer.ok, true, JSON.stringify(answer.messages));
+  const dirs = includeDirs('g++');
+  assert.ok(dirs.length > 0 && dirs.every((dir) => path.isAbsolute(dir)), dirs.join(' '));
+  assert.equal(within('/usr/include', '/usr/include/stdio.h'), true);
+  assert.equal(within('/usr/include', '/usr/includes/stdio.h'), false);
+  // What the compiler opened outside those directories, and outside its own, is named wherever it is.
+  const built = { dir: '/tmp/fcc-xyz', headers: ['/tmp/fcc-xyz/main.cpp', path.join(dirs[0], 'iostream'), '/etc/hosts', '/home/me/secret.h'] };
+  assert.deepEqual(strays(built, 'g++'), ['/etc/hosts', '/home/me/secret.h']);
+  assert.deepEqual(strays({ dir: '/tmp/fcc-xyz', headers: [] }, '/a/compiler/that/says/nothing'), []);
+  // A compiler that does not say where it looks: every include is a stray, so none is compiled.
+  assert.deepEqual(strays({ dir: '/tmp/fcc-xyz', headers: ['/usr/include/stdio.h'] }, '/nonexistent/compiler'), ['/usr/include/stdio.h']);
 });
 
 test('the block for js/PostConfig.js hands the plugin to draw.io, whichever is up first', () => {

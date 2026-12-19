@@ -22,7 +22,7 @@ const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { compile } = require('./compile');
 
 const ROOT = path.join(__dirname, '..');
@@ -106,29 +106,86 @@ function parseArgs(argv) {
   return options;
 }
 
-// Without comments: a path in a comment is not a path.
+// Comments go, as one space; a string or character literal stays, because an
+// include is written in quotes. A raw string is taken whole: a "/*" inside one
+// would else look like the start of a comment and hide the lines after it.
+const LITERAL = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`;
+const RAW = String.raw`\b(?:u8|[lu])?R"([^\s()\\]{0,16})\([^]*?\)\1"`;
 const withoutComments = (code) => code
-  .replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\*[^]*?\*\/|\/\/[^\n]*/g, (all, literal) => literal || ' ');
+  .replace(new RegExp(`(?:${RAW}|${LITERAL})|/\\*[^]*?\\*/|//[^\\n]*`, 'g'), (all) => (all[0] === '/' ? ' ' : all));
+
+// The code as a compiler reads a directive: spliced lines joined. Trigraphs
+// (C++17 has none; older compilers still take them) are a second view: a "??/"
+// at the end of a line is a splice only for those, so both readings are checked.
+const TRIGRAPH = { '=': '#', '/': '\\', "'": '^', '(': '[', ')': ']', '!': '|', '<': '{', '>': '}', '-': '~' };
+const untrigraph = (code) => code.replace(/\?\?([-/'()<>!=])/g, (all, third) => TRIGRAPH[third]);
+const unsplice = (code) => code.replace(/\\\r?\n/g, '');
+
+// An include names a header, not a path: a plain name, or one under plain names
+// (bits/stdc++.h, sys/types.h). No root, no "..", no backslash, so the compiler
+// can only look in the directories of the system headers, which are public.
+const HEADER = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*$/;
+// The directives the helper takes. Not the conditional ones: __has_include lives
+// in them, and token pasting can build its name, which no reading of the text
+// sees for certain. Not #pragma: "#pragma GCC dependency" tests for a file.
+const DIRECTIVES = new Set(['include', 'define', 'undef', 'error', 'warning', 'line']);
 
 // What makes the compiler open a file by its path, or test whether one is
-// there. The compile directory is empty, so a quoted include by plain name
-// never finds anything; one with a path could reach a file.
-function refusal(code) {
-  const text = withoutComments(code);
-  const directive = /^[ \t]*#[ \t]*(include_next|embed)\b/m.exec(text);
-  if (directive) return `#${directive[1]}`;
-  if (/\b__has_(include|include_next|embed)\b/.test(text)) return '__has_include, which looks for a file';
-  const include = /^[ \t]*#[ \t]*include[ \t]*(<[^>\n]*>|"[^"\n]*"|[^\n]*)/gm;
-  let match = include.exec(text);
-  for (; match; match = include.exec(text)) {
-    const what = match[1];
-    if (what.startsWith('<')) {
-      if (/^<\/|\/\.\.\//.test(what)) return `#include ${what}`;
-    } else if (!/^"[A-Za-z0-9_][A-Za-z0-9_.-]*"$/.test(what)) {
-      return `#include ${what.trim()}`; // a path, or a name that is not written out
+// there. A directive counts as written: one through a macro (#define X include,
+// then #X) is not in the list, and the operand of an include is not expanded.
+// What the compiler opens is checked afterwards as well (includeDirs).
+function refusals(code) {
+  const refused = [];
+  // What stands in a raw string is no code, and a raw string runs over lines.
+  const read = (text) => withoutComments(unsplice(text)).replace(new RegExp(RAW, 'g'), '""');
+  const plain = read(code);
+  for (const text of new Set([plain, read(untrigraph(code))])) {
+    const has = /\b__has_\w*/.exec(text);
+    if (has) refused.push(`${has[0]}, which looks for a file`);
+    for (const line of text.split('\n')) {
+      const directive = /^[ \t]*(?:#|%:)[ \t]*([A-Za-z_]\w*)?(.*)$/.exec(line);
+      if (!directive) continue;
+      const name = directive[1] || '';
+      const rest = directive[2].trim();
+      if (!name && !rest) continue; // "#" alone
+      if (!DIRECTIVES.has(name)) {
+        refused.push(`#${name || rest}`); // conditional, pragma, include_next, import, embed, or a macro
+      } else if (name === 'include') {
+        const header = /^<([^"'<>\n]+)>$|^"([^"'<>\n]+)"$/.exec(rest);
+        if (!header || !HEADER.test(header[1] || header[2])) refused.push(`#include ${rest}`);
+      }
     }
   }
-  return null;
+  return refused;
+}
+
+function refusal(code) {
+  if (code.includes('\0')) return 'a null character';
+  return refusals(code)[0] || null;
+}
+
+// Where the compiler looks for <headers>: got from the compiler itself, so it
+// holds for any of them that says it (g++ and clang++ do).
+const includeDirectories = new Map();
+function includeDirs(cxx) {
+  if (!includeDirectories.has(cxx)) {
+    const probe = spawnSync(cxx, ['-E', '-x', 'c++', '-v', '-'], { input: '', encoding: 'utf8', timeout: 10000 });
+    const listing = /#include <\.\.\.> search starts here:\r?\n([\s\S]*?)\r?\nEnd of search list\./.exec(String(probe.stderr || ''));
+    includeDirectories.set(cxx, listing ? listing[1].split(/\r?\n/).map((dir) => path.resolve(dir.replace(/\s*\(framework directory\)$/, '').trim())) : []);
+  }
+  return includeDirectories.get(cxx);
+}
+
+// A file is inside a directory, or is that directory.
+function within(dir, file) {
+  return file === dir || file.startsWith(dir + path.sep);
+}
+
+// The files the compiler opened as an include that are neither the system's nor
+// in the directory it compiled in: reached by a path, whatever the text looked like.
+function strays(built, cxx) {
+  const allowed = [built.dir, ...includeDirs(cxx)];
+  return built.headers.filter((file) => !allowed.some((dir) => within(dir, file)));
 }
 
 const ELSEWHERE = 'The compiler reports a problem in a file that the code includes. '
@@ -210,8 +267,13 @@ function createServer(options) {
     const body = await readJson(request);
     if (!body || typeof body.code !== 'string') throw { status: 400, error: 'Send { code: "the C++" }.' };
     const refused = refusal(body.code);
-    if (refused) throw { status: 400, error: `The helper compiles code that needs no other file. Refused: ${refused}.` };
-    const built = compile(body.code);
+    if (refused) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path, and there is no conditional compilation and no #pragma. Refused: ${refused}.` };
+    const cxx = process.env.CXX || 'g++';
+    const built = compile(body.code, { cxx, traceIncludes: true });
+    // A file outside the directories of the system headers was reached by a
+    // path, which the text above refuses as well; this holds whatever the text looked like.
+    const outside = strays(built, cxx)[0];
+    if (outside) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path. Refused: #include ${outside}, which is not a system header.` };
     replyJson(response, 200, { ok: built.ok, status: built.status, messages: built.messages.map(publicMessage) });
   }
 
@@ -227,9 +289,28 @@ function createServer(options) {
     }
     // Not a regular file: a link or a directory is left alone.
     if (existing && !existing.isFile()) throw { status: 409, error: `${path.basename(target)} exists and is not a regular file, so it was not replaced.` };
-    const temporary = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, body.code);
-    fs.renameSync(temporary, target);
+    // Written next to the target under a name nobody can guess, and opened for this
+    // process only (exclusive): a link planted under a name is not followed. Then renamed.
+    const temporary = `${target}.${crypto.randomBytes(12).toString('hex')}.tmp`;
+    let handle = null;
+    try {
+      handle = fs.openSync(temporary, 'wx', 0o600);
+      fs.writeFileSync(handle, body.code);
+      fs.closeSync(handle);
+      handle = null;
+      fs.chmodSync(temporary, 0o666 & ~process.umask()); // as any file of this user, not 0600
+      fs.renameSync(temporary, target);
+    } catch (e) {
+      if (handle !== null) {
+        try {
+          fs.closeSync(handle);
+        } catch (ignored) { /* already closed */ }
+      }
+      try {
+        fs.unlinkSync(temporary);
+      } catch (ignored) { /* nothing was written */ }
+      throw e;
+    }
     replyJson(response, 200, { path: target });
   }
 
@@ -253,7 +334,8 @@ function createServer(options) {
           notFound();
           return;
         }
-        if (parts.join('/') === 'js/PostConfig.js') {
+        // Without regard to case: on a file system that has none, /JS/PostConfig.js is this file.
+        if (parts.join('/').toLowerCase() === 'js/postconfig.js') {
           reply(response, 200, `${fs.readFileSync(real, 'utf8')}${POST_CONFIG_ADDITION.replace('__FCC_VERSION__', pluginVersion())}`,
           { 'Content-Type': TYPES['.js'] });
           return;
@@ -388,4 +470,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((status) => { process.exitCode = status; });
 }
 
-module.exports = { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION };
+module.exports = { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION, includeDirs, within, strays };
