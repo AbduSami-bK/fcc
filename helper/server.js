@@ -18,6 +18,7 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -26,6 +27,7 @@ const { compile } = require('./compile');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGIN = '/plugins/fcc.js';
+const PLUGIN_FILE = 'plugins/fcc.js'; // as draw.io names it, relative to its page
 // Each file uses the ones before it, so the order is fixed.
 const PLUGIN_PARTS = ['src/labels.js', 'src/structure.js', 'src/graph.js', 'src/generate.js', 'src/xml.js', 'src/fcc.js', 'plugin/plugin.js'];
 const ADDRESSES = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/; // the Host header of a page on this machine
@@ -53,14 +55,16 @@ Serves draw.io with the FCC panel, and compiles for it with g++.
 /*
  * Appended to draw.io's js/PostConfig.js, the file it runs after the app is
  * loaded and before it starts, for whatever a deployment adds. ?p= only takes
- * the plugins in App.pluginRegistry, so FCC is put there.
+ * the plugins in App.pluginRegistry, so FCC is put there. The address carries
+ * the version of the plugin (see pluginVersion), so a browser cannot run an
+ * old copy after the plugin was changed.
  */
 const POST_CONFIG_ADDITION = `
 // Added by the FCC helper: the FCC panel is loaded unless the URL says otherwise
 // (?p= for no plugins, ?p=<ids> for other plugins).
 (function()
 {
-	App.pluginRegistry.fcc = 'plugins/fcc.js';
+	App.pluginRegistry.fcc = '${PLUGIN_FILE}?v=__FCC_VERSION__';
 
 	if (urlParams['plugins'] != '0' && urlParams['offline'] != '1')
 	{
@@ -195,9 +199,12 @@ function createServer(options) {
     });
   }
 
-  const plugin = (response) => reply(response, 200,
-    `${PLUGIN_PARTS.map((file) => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n;\n')}\n`,
-    { 'Content-Type': 'text/javascript; charset=utf-8' });
+  // The plugin as one file, read again for every request: a change shows after a reload.
+  const pluginSource = () => `${PLUGIN_PARTS.map((file) => (settings.pluginSources && settings.pluginSources[file] !== undefined
+    ? settings.pluginSources[file] : fs.readFileSync(path.join(ROOT, file), 'utf8'))).join('\n;\n')}\n`;
+  // Short, and different as soon as the plugin is.
+  const pluginVersion = () => crypto.createHash('sha1').update(pluginSource()).digest('hex').slice(0, 10);
+  const plugin = (response) => reply(response, 200, pluginSource(), { 'Content-Type': 'text/javascript; charset=utf-8' });
 
   async function compileRequest(request, response) {
     const body = await readJson(request);
@@ -247,7 +254,8 @@ function createServer(options) {
           return;
         }
         if (parts.join('/') === 'js/PostConfig.js') {
-          reply(response, 200, fs.readFileSync(real, 'utf8') + POST_CONFIG_ADDITION, { 'Content-Type': TYPES['.js'] });
+          reply(response, 200, `${fs.readFileSync(real, 'utf8')}${POST_CONFIG_ADDITION.replace('__FCC_VERSION__', pluginVersion())}`,
+          { 'Content-Type': TYPES['.js'] });
           return;
         }
         const modified = info.mtime.toUTCString();

@@ -10,6 +10,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION } = require('../helper/server');
 
 const ROOT = path.join(__dirname, '..');
+const SRC = 'src/labels.js'; // the first file of the plugin
 const SERVER = path.join(ROOT, 'helper', 'server.js');
 const REAL_VENDOR = path.join(ROOT, 'vendor');
 const hasGxx = spawnSync('g++', ['--version']).status === 0;
@@ -41,14 +42,15 @@ function raw(port, method, urlPath, headers, body) {
 }
 
 // A server on a free port with a small stand-in for vendor/; `own` sends a POST as the plugin does.
-async function fixture(t, files) {
+// pluginSources replaces files of the plugin (for a test of the version in its address).
+async function fixture(t, files, options) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-server-test-'));
   const vendorDir = path.join(root, 'vendor');
   for (const [name, content] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(vendorDir, name)), { recursive: true });
     fs.writeFileSync(path.join(vendorDir, name), content);
   }
-  const server = createServer({ vendorDir, saveDir: path.join(root, 'out') });
+  const server = createServer(Object.assign({ vendorDir, saveDir: path.join(root, 'out') }, options));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   t.after(() => new Promise((resolve) => {
@@ -78,9 +80,17 @@ test('the draw.io files are served, and the plugin block is added to js/PostConf
   const config = await f.get('/js/PostConfig.js');
   assert.equal(config.status, 200);
   assert.ok(config.text.startsWith(POST_CONFIG));
-  assert.ok(config.text.endsWith(POST_CONFIG_ADDITION));
+  // The block is draw.io's plugin list entry with the version of the plugin that is served.
+  const version = /App\.pluginRegistry\.fcc = 'plugins\/fcc\.js\?v=([0-9a-f]+)';/.exec(config.text);
+  assert.ok(version, config.text.slice(POST_CONFIG.length));
+  assert.ok(config.text.endsWith(POST_CONFIG_ADDITION.replace('__FCC_VERSION__', version[1])));
   assert.match(config.headers['content-type'], /^text\/javascript/);
   assert.equal(config.headers['cache-control'], 'no-store');
+  // The version is of the plugin's content: the same plugin has the same address on another
+  // server, and a changed file of the plugin another one.
+  const address = async (server) => /\?v=([0-9a-f]+)'/.exec((await server.get('/js/PostConfig.js')).text)[1];
+  assert.equal(await address(await fixture(t, APP)), version[1]);
+  assert.notEqual(await address(await fixture(t, APP, { pluginSources: { [SRC]: '// changed\n' } })), version[1]);
   // The other files are draw.io's own, untouched.
   assert.equal((await f.get('/js/bootstrap.js')).text, APP['js/bootstrap.js']);
   assert.equal((await f.get('/images/logo.svg')).headers['content-type'], 'image/svg+xml');
@@ -200,12 +210,13 @@ test('the block for js/PostConfig.js hands the plugin to draw.io, whichever is u
     const loaded = [];
     const App = Object.assign({ pluginRegistry: {}, loadPlugins(ids) { loaded.push(ids); } }, app);
     // eslint-disable-next-line no-new-func
-    new Function('App', 'urlParams', 'mxscript', POST_CONFIG_ADDITION)(App, urlParams, () => {});
+    // The helper puts the version of the plugin into the address.
+    new Function('App', 'urlParams', 'mxscript', POST_CONFIG_ADDITION.replace('__FCC_VERSION__', '0123abcdef'))(App, urlParams, () => {});
     return { App, urlParams, loaded };
   };
   // draw.io is not up yet: it reads the plugin list when it starts.
   const before = run({}, {});
-  assert.equal(before.App.pluginRegistry.fcc, 'plugins/fcc.js');
+  assert.equal(before.App.pluginRegistry.fcc, 'plugins/fcc.js?v=0123abcdef');
   assert.equal(before.urlParams.p, 'fcc');
   assert.deepEqual(before.loaded, []);
   // draw.io is up already: the plugin is given to it now.
@@ -243,6 +254,10 @@ test('with the real draw.io: the server starts, and a port in use is named', { s
   assert.match(page.text, /js\/bootstrap\.js/);
   const config = await raw(port, 'GET', '/js/PostConfig.js');
   assert.ok(config.text.startsWith(POST_CONFIG));
-  assert.ok(config.text.endsWith(POST_CONFIG_ADDITION));
+  assert.ok(config.text.endsWith(POST_CONFIG_ADDITION.replace('__FCC_VERSION__', /\?v=([0-9a-f]+)'/.exec(config.text)[1])));
+  // What the browser loads for the plugin is the bundle of this checkout.
+  const bundle = await raw(port, 'GET', `/plugins/fcc.js?v=${/\?v=([0-9a-f]+)'/.exec(config.text)[1]}`);
+  assert.equal(bundle.status, 200);
+  assert.ok(bundle.text.endsWith(`${fs.readFileSync(path.join(ROOT, 'plugin', 'plugin.js'), 'utf8')}\n`));
   await assert.rejects(startServer({ port }), /in use/);
 });
