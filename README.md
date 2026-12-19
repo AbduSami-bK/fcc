@@ -38,7 +38,7 @@ int main() {
 | Command line (`bin/fcc.js`): generate, `--compile`, `--run` | done |
 | Samples (`samples/`): 10 flowcharts, compiled and run by `npm run check` | done |
 | Tested with draw.io desktop 32.8 (Flatpak): it opens and renders the files, and its re-saved files give the same C++ | done |
-| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done, checked in a browser with draw.io 32.8.0 |
+| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: 21 tests against a stand-in browser, and checked in a browser with draw.io 32.8.0 |
 | Local helper (`helper/`): serves draw.io with the plugin, and compiles with g++ for it | done |
 
 ## Draw in draw.io, with the panel
@@ -131,11 +131,18 @@ Use the **Flowchart** palette in draw.io, or the basic shapes in **General**.
 ## Tests
 
 ```sh
-npm test                 # unit tests (node --test): the generator, the command line, the helper
+npm test                 # unit tests (node --test): the generator, the command line, the helper, the panel of the plugin
 npm run check            # generate, compile with g++ and run every sample
 npm run samples          # rebuild the samples from tools/build-samples.js
 npm run shapes           # rebuild samples/shapes.drawio (all basic shapes)
 ```
+
+The tests of the panel (`test/plugin.test.js`) run the plugin exactly as the
+helper serves it, against a stand-in for draw.io's editor and for the browser
+(`test/fake-browser.js`): the code of the page, clicks and selection, the
+waits before a read and before a compile, both toggles, hide and show, save,
+copy, the width, and what is said when the helper is missing or refuses.
+Nothing is laid out there, so the look is still checked in a browser (below).
 
 To check a sample in the real draw.io desktop app (Flatpak):
 
@@ -159,8 +166,8 @@ show exactly `samples/shapes.expected.cpp`, and the compiler panel must say
   the desktop app load their own plugins only, so there is no panel in them.
 - The panel was checked with draw.io 32.8.0 in its Classic theme, in light and
   in dark mode. The Sketch and Minimal themes were not checked.
-- The logic of the panel is checked in the browser only. `npm test` covers
-  that the plugin file loads and registers, not what it does after that.
+- The tests of the panel lay nothing out. The look, the themes and the place
+  of the panel in the real draw.io are checked in a browser only.
 
 ## Contributors
 
