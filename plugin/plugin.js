@@ -220,6 +220,10 @@
       var result = state.result;
       codeBox.textContent = '';
       lineNodes = [];
+      if (state.failed) {
+        codeBox.appendChild(element('div', 'fccEmpty', 'There is no code to show until the problems below are solved.'));
+        return;
+      }
       if (!result) {
         codeBox.appendChild(element('div', 'fccEmpty', 'This page has no shapes yet. Draw a flowchart, or open a .drawio file (File ▸ Open From ▸ Device): its C++ appears here.'));
         return;
@@ -326,6 +330,7 @@
       }
       renderList(messagesBox, list, 'fccMessage');
       if (!list.length) {
+        messagesBox.style.display = ''; // renderList hides an empty box; the sentence below is what is shown then
         messagesBox.appendChild(element('div', 'fccEmpty', result && result.ok && state.messages !== null
           ? 'g++ had nothing to say about this code.'
           : 'Errors and warnings of the compiler appear here, under the code.'));
