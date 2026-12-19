@@ -254,7 +254,7 @@
       list.forEach(function (item) {
         var title = shapeTitle(item.node);
         var row = element('div', title ? kind + ' fccFromShape' : kind);
-        row.append(element('span', 'fccSeverity ' + item.severity, item.severity), element('span', 'fccWhere', item.where || ''));
+        row.append(element('span', 'fccSeverity fcc-' + item.severity, item.severity), element('span', 'fccWhere', item.where || ''));
         row.append(element('span', 'fccText', item.text + (title ? ' [shape "' + title + '"]' : '')));
         if (title) {
           row.title = 'Click to select the shape';
@@ -444,6 +444,9 @@
       navigator.clipboard.writeText(state.result.code).then(function () {
         copyButton.textContent = 'Copied';
         setTimeout(function () { copyButton.textContent = 'Copy'; }, 1200);
+      }, function () { // the page was not allowed to write the clipboard
+        copyButton.textContent = 'Not copied';
+        setTimeout(function () { copyButton.textContent = 'Copy'; }, 1200);
       });
     }
 
@@ -464,6 +467,13 @@
       storeSettings(settings);
       panel.style.display = hidden ? 'none' : '';
       grid.style.gridTemplateColumns = hidden ? '' : GRID_WITH_PANEL;
+      if (hidden) {
+        // What was waiting was for a panel that is not there now; showing it reads the page afresh.
+        clearTimeout(state.timer);
+        clearTimeout(state.compileTimer);
+        state.timer = 0;
+        state.compileTimer = 0;
+      }
       ui.refresh(true); // the diagram takes the width back, or gives it up
       if (!hidden) regenerate();
     }
@@ -508,12 +518,15 @@
     action.setToggleAction(true);
     action.setSelectedCallback(function () { return !settings.hidden; });
     mxResources.parse('fcc=FCC panel');
-    var extras = ui.menus.get('extras');
-    var oldExtras = extras.funct;
-    extras.funct = function (menu, parent) {
-      oldExtras.apply(this, arguments);
-      ui.menus.addMenuItems(menu, ['-', 'fcc'], parent);
-    };
+    // In a draw.io without a toolbar or without the Extras menu (a chromeless one) the action is what is left.
+    var extras = ui.menus ? ui.menus.get('extras') : null;
+    if (extras && extras.funct) {
+      var oldExtras = extras.funct;
+      extras.funct = function (menu, parent) {
+        oldExtras.apply(this, arguments);
+        ui.menus.addMenuItems(menu, ['-', 'fcc'], parent);
+      };
+    }
 
     var toolbarButton = element('a', 'fccToolbarButton', 'FCC');
     toolbarButton.title = 'Show or hide the FCC panel';
@@ -522,9 +535,10 @@
       setHidden(!settings.hidden);
     });
     // The toolbar is a flex row; the button goes in front of its last group
-    // (Fullscreen, Format, Collapse), not on top of it.
-    var toolbarEnd = ui.toolbarContainer.querySelector('.geToolbarEnd');
-    ui.toolbarContainer.insertBefore(toolbarButton, toolbarEnd);
+    // (Fullscreen, Format, Collapse), not on top of it. No such group: at the end.
+    var toolbarEnd = ui.toolbarContainer ? ui.toolbarContainer.querySelector('.geToolbarEnd') : null;
+    if (toolbarEnd) ui.toolbarContainer.insertBefore(toolbarButton, toolbarEnd);
+    else if (ui.toolbarContainer) ui.toolbarContainer.appendChild(toolbarButton);
 
     graph.model.addListener(mxEvent.CHANGE, function () {
       // Typing and dragging change the model in bursts: wait for the end of one.

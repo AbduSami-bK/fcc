@@ -68,13 +68,13 @@ function editor(doc, model, options) {
   readCells(model);
   const ui = {
     container: doc.createElement('div'),
-    toolbarContainer: doc.createElement('div'),
+    toolbarContainer: options.toolbar === false ? undefined : doc.createElement('div'),
     currentPage: { getName: () => (options.pageName === undefined ? 'shapes' : options.pageName) },
     file: options.file ? { getTitle: () => options.file } : null,
     reads: 0,
     refreshed: 0,
     scrolledTo: [],
-    menus: {
+    menus: options.menus === false ? undefined : {
       extras: { funct(menu) { menu.push('language'); } },
       addMenuItems(menu, items) { menu.push(...items); }
     },
@@ -90,7 +90,7 @@ function editor(doc, model, options) {
       if (options.failRefresh) throw new Error('no window to refresh');
     }
   };
-  ui.menus.get = (name) => ui.menus[name];
+  if (ui.menus) ui.menus.get = (name) => ui.menus[name];
   ui.getCurrentFile = () => ui.file;
   Object.defineProperty(ui, 'model', { get: () => model, set: (text) => { model = text; readCells(text); } });
   ui.actions.addAction = function (name, funct) {
@@ -119,10 +119,13 @@ function editor(doc, model, options) {
       return options.asNode ? { xml: ui.model } : ui.model;
     }
   };
-  const last = doc.createElement('div');
-  last.className = 'geToolbarEnd';
-  ui.toolbarContainer.append(doc.createElement('a'), doc.createElement('a'), last);
-  doc.body.append(ui.toolbarContainer, ui.container); // as on the page, where the document can find them
+  if (ui.toolbarContainer) {
+    const last = doc.createElement('div');
+    last.className = 'geToolbarEnd';
+    // "bare": a toolbar without its last group, which is where the button goes otherwise.
+    ui.toolbarContainer.append(doc.createElement('a'), doc.createElement('a'), ...(options.toolbar === 'bare' ? [] : [last]));
+  }
+  doc.body.append(...[ui.toolbarContainer, ui.container].filter(Boolean)); // as on the page, where the document can find them
   return Object.assign(ui, { select });
 }
 
@@ -143,7 +146,9 @@ async function panel(t, options = {}) {
     document: doc,
     innerWidth: 1440,
     localStorage: store,
-    navigator: options.clipboard === false ? {} : { clipboard: { writeText(text) { h.copied.push(text); return Promise.resolve(); } } },
+    navigator: options.clipboard === false ? {} : {
+      clipboard: { writeText(text) { h.copied.push(text); return options.clipboard === 'denied' ? Promise.reject(new Error('The document is not focused.')) : Promise.resolve(); } }
+    },
     setTimeout: time.setTimeout,
     clearTimeout: time.clearTimeout,
     requestAnimationFrame: time.requestAnimationFrame,
@@ -201,6 +206,10 @@ test('the panel is a fifth column of the editor with the code of the page, reach
   assert.equal(h.status().classList.contains('fccBad'), false);
   assert.equal(h.document.querySelector('.fccIssues').style.display, '');
   assert.match(h.list('.fccIssues')[0], /^note"n" is read but no process box declares it.*\[shape "input n"\]$/);
+  // The label carries the class the style sheet colours it by.
+  assert.equal(h.document.querySelector('.fccIssues').querySelector('.fccSeverity').className, 'fccSeverity fcc-note');
+  const style = h.document.getElementById('fccStyle').textContent;
+  for (const severity of ['error', 'warning', 'note']) assert.ok(style.includes(`.fcc-${severity}{`), `the style of ${severity}`);
   // In the toolbar, in front of its last group; in the Extras menu; as an action.
   const toolbar = h.ui.toolbarContainer.children;
   assert.deepEqual(toolbar.slice(-2).map((node) => node.className), ['fccToolbarButton', 'geToolbarEnd']);
@@ -310,6 +319,7 @@ test('what the compiler said is listed by line, without the notes; a click marks
   assert.match(rows[1].textContent, /^warning12:5unused variable \[shape ".+"\]$/); // "sum += i;"
   assert.equal(rows[1].className, 'fccMessage fccFromShape');
   assert.equal(rows[2].textContent, 'errorin another file');
+  assert.deepEqual(rows.map((row) => row.children[0].className), ['fccSeverity fcc-error', 'fccSeverity fcc-warning', 'fccSeverity fcc-error']);
   rows[1].click();
   assert.deepEqual(h.marked(), [12]);
   assert.deepEqual(h.ui.scrolledTo, ['add']);
@@ -550,4 +560,45 @@ test('a panel that cannot start is reported to the console, not thrown at draw.i
   assert.equal(h.logs.length, 1);
   assert.match(h.logs[0], /^FCC plugin could not start: /);
   assert.equal(h.context.FCC.ui, h.ui, 'the editor is where a check from the console finds it');
+});
+
+test('a draw.io without the last group of its toolbar, without a toolbar, or without the Extras menu still gets the panel', async (t) => {
+  const bare = await panel(t, { settings: OFF, toolbar: 'bare' });
+  const children = bare.ui.toolbarContainer.children;
+  assert.equal(children[children.length - 1].className, 'fccToolbarButton', 'the button goes to the end');
+  const menu = [];
+  bare.ui.menus.extras.funct(menu);
+  assert.deepEqual(menu, ['language', '-', 'fcc']);
+  const none = await panel(t, { settings: { compile: false, hidden: true }, toolbar: false, menus: false });
+  assert.equal(none.ui.actions.fcc.toggle, true, 'the action is what is left');
+  none.ui.actions.fcc.funct();
+  assert.equal(none.panel.style.display, '');
+  assert.equal(none.lines().length, 23);
+});
+
+test('hiding the panel drops what it was waiting for', async (t) => {
+  const h = await panel(t); // a compile is 500 ms away
+  h.ui.emit('model'); // and a read 250 ms away
+  assert.equal(h.time.pending, 2);
+  h.button('Hide').click();
+  assert.equal(h.time.pending, 0);
+  h.ui.model = OTHER; // the page changes meanwhile; a hidden panel reads nothing
+  await h.advance(5000);
+  assert.deepEqual(h.asked, [], 'a hidden panel asks the helper nothing');
+  assert.equal(h.ui.reads, 1, 'and reads nothing');
+  h.ui.toolbarContainer.children.find((node) => node.textContent === 'FCC').click(); // shown again: read now
+  assert.equal(h.ui.reads, 2);
+  assert.ok(h.lines().some((line) => line.includes('That is huge')));
+  await h.advance(500); // the code is new, so it is compiled
+  assert.deepEqual(h.asked.map((asked) => [asked.route, asked.body.code === h.generate().code]), [['compile', true]]);
+});
+
+test('when the clipboard refuses, the Copy button says so', async (t) => {
+  const h = await panel(t, { clipboard: 'denied' });
+  h.button('Copy').click();
+  await settle();
+  assert.deepEqual(h.copied, [h.generate().code]);
+  assert.equal(h.button('Not copied').textContent, 'Not copied');
+  await h.advance(1200);
+  assert.equal(h.button('Copy').textContent, 'Copy');
 });
