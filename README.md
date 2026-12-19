@@ -34,25 +34,61 @@ int main() {
 
 | Part | State |
 |---|---|
-| Generator (`src/`): shapes → structured C++ (if/else, while, do-while, for) | done, 57 unit tests |
+| Generator (`src/`): shapes → structured C++ (if/else, while, do-while, for) | done, 76 unit tests |
 | Command line (`bin/fcc.js`): generate, `--compile`, `--run` | done |
 | Samples (`samples/`): 10 flowcharts, compiled and run by `npm run check` | done |
 | Tested with draw.io desktop 32.8 (Flatpak): it opens and renders the files, and its re-saved files give the same C++ | done |
-| draw.io plugin (side panel with live code and a compiler panel) | planned |
-| Local helper (g++ service for the plugin) | planned |
+| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done, checked in a browser with draw.io 32.8.0 |
+| Local helper (`helper/`): serves draw.io with the plugin, and compiles with g++ for it | done |
 
-The plugin is still to come because current draw.io builds only load their own
-built-in plugins. A custom plugin needs a self-hosted draw.io. A VS Code
-extension that embeds the draw.io editor is another option. Until then, draw in
-draw.io, save, and run `fcc` on the file.
+## Draw in draw.io, with the panel
+
+Current draw.io builds load their own plugins only, so the helper serves the
+official draw.io web app itself, with the FCC plugin added:
+
+```sh
+npm run setup     # once: downloads draw.io 32.8.0 (52 MB) into vendor/, after checking its SHA-256
+npm start         # serves it at http://127.0.0.1:8631/ and opens the browser
+```
+
+Open a `.drawio` file with **File ▸ Open From ▸ Device**, or draw a new
+flowchart. The FCC panel is the column on the right:
+
+![The FCC panel in draw.io](docs/panel.png)
+
+- The **code** of the current page, with line numbers. A click on a line
+  selects the shape it comes from, and a selected shape marks its line.
+- **Notes of the diagram** under the code, for example when FCC declares a
+  variable for you.
+- The **compiler panel**, which opens and closes: what g++ said about the
+  code. A click on a message selects the shape of that line and marks it:
+
+  ![A compiler message, the shape it comes from selected, the line marked](docs/panel-error.png)
+- **Compile** runs the compiler now. **Copy** copies the code. **Save**
+  writes it as a `.cpp` file.
+- **Compile on change** (on): the code is compiled after every change.
+  **Autosave the .cpp** (off): the code is also written to a file after
+  every change, as `out/<name of the diagram>.cpp`.
+- **Hide** closes the panel. **Extras ▸ FCC panel**, or the **FCC** button at
+  the right of the toolbar, brings it back.
+
+The helper compiles; it never runs the program (the command line's `--run`
+does). It listens on `127.0.0.1` only, and it compiles or saves for the
+draw.io it serves only, so another web page cannot use it.
+
+Options of the helper: `--port N` (default 8631), `--save-dir DIR` (default
+`out`). In the address, `?p=` loads draw.io without any plugin, and
+`?p=<ids>` with other plugins of draw.io.
 
 ## Requirements
 
 - Node.js 18 or newer. There are no npm dependencies.
-- g++ with C++17 support, for `--compile`, `--run` and `npm run check`.
-- draw.io, desktop or web, to draw the flowcharts.
+- g++ with C++17 support, for `--compile`, `--run`, `npm run check` and the
+  compiler panel of the plugin.
+- draw.io, desktop or web, to draw the flowcharts. The plugin needs the draw.io
+  web app, which `npm run setup` downloads once (internet, 52 MB).
 
-## Usage
+## Usage of the command line
 
 ```sh
 node bin/fcc.js samples/shapes.drawio                 # C++ on stdout
@@ -95,7 +131,7 @@ Use the **Flowchart** palette in draw.io, or the basic shapes in **General**.
 ## Tests
 
 ```sh
-npm test                 # unit tests (node --test)
+npm test                 # unit tests (node --test): the generator, the command line, the helper
 npm run check            # generate, compile with g++ and run every sample
 npm run samples          # rebuild the samples from tools/build-samples.js
 npm run shapes           # rebuild samples/shapes.drawio (all basic shapes)
@@ -107,6 +143,11 @@ To check a sample in the real draw.io desktop app (Flatpak):
 flatpak run com.jgraph.drawio.desktop -x -f png -o shapes.png samples/shapes.drawio
 ```
 
+To check the plugin in a browser: `npm start`, open the address it prints,
+and open `samples/shapes.drawio` (File ▸ Open From ▸ Device). The panel must
+show exactly `samples/shapes.expected.cpp`, and the compiler panel must say
+`no errors, no warnings`.
+
 ## Known limits
 
 - A `for` loop that FCC builds declares its counter inside the loop. To use the
@@ -114,6 +155,12 @@ flatpak run com.jgraph.drawio.desktop -x -f png -o shapes.png samples/shapes.dra
 - One function, `main`, per page. There are no sub-programs yet.
 - The XML reader for Node (`src/xml.js`) is small and lenient. It accepts some
   malformed files that a strict parser would reject.
+- The plugin works in the draw.io that the helper serves. app.diagrams.net and
+  the desktop app load their own plugins only, so there is no panel in them.
+- The panel was checked with draw.io 32.8.0 in its Classic theme, in light and
+  in dark mode. The Sketch and Minimal themes were not checked.
+- The logic of the panel is checked in the browser only. `npm test` covers
+  that the plugin file loads and registers, not what it does after that.
 
 ## Contributors
 
@@ -121,7 +168,8 @@ FCC was built by AI models, directed by the project owner.
 
 - **[AbduSami-bK](https://github.com/AbduSami-bK)**: idea, design and direction.
 - **GLM (Z.ai), in ZCode**: the implementation: the generator, the command
-  line, the samples and the tests.
+  line, the samples and the tests. Also the helper (the download of draw.io
+  with its checksum, the server) and the draw.io plugin.
 - **Claude Opus 5.5 (Anthropic), in Claude Code**: the review. Also the fixes:
   compressed draw.io files, the shape names of the draw.io Flowchart palette,
   and page names in the header comment. Also the all-shapes sample, the test
