@@ -1,0 +1,544 @@
+/*
+ * plugin.js - the FCC panel in draw.io.
+ *
+ * The helper serves this file as /plugins/fcc.js, after src/*.js, so that
+ * FCC.generate is there as window.FCC. draw.io loads it as a plugin:
+ * Draw.loadPlugin(function (ui) {...}) runs once for each editor window, with
+ * the EditorUi as ui.
+ *
+ * The panel is a column on the right of the diagram. It shows the C++ of the
+ * current page. Below the code, a panel that opens and closes shows what g++
+ * said about it (the helper compiles). A click on a message, or on a line of
+ * the code, selects the shape the line comes from.
+ *
+ * Settings (the toggles, and whether the panel is hidden) are kept in the
+ * browser's local storage, with draw.io's own settings.
+ */
+(function () {
+  'use strict';
+
+  var STORAGE = 'fcc.settings';
+  var DEFAULTS = { compile: true, autosave: false, hidden: false, compilerOpen: true, width: 460 };
+  // The editor is a grid; its fourth column is the Format panel. The fifth is FCC's.
+  var GRID_WITH_PANEL = 'min-content min-content 1fr min-content min-content';
+
+  // Colours follow draw.io's light and dark mode: light-dark() picks by the
+  // color-scheme of the page, and the variables are draw.io's own.
+  var STYLE = '\
+.fccPanel{grid-column:5;grid-row:3;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:light-dark(#fff,var(--ge-dark-panel-color));color:light-dark(#1f1f1f,var(--dark-text-color));border-left:1px solid light-dark(var(--border-color),var(--dark-border-color));font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;text-align:left;white-space:normal;user-select:text}\
+.fccPanel *{box-sizing:border-box}\
+.fccPanel button{font:inherit;color:inherit}\
+.fccGrip{position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:ew-resize;z-index:1}\
+.fccHeader{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid light-dark(#e3e3e3,var(--dark-border-color));flex:none}\
+.fccTitle{font-weight:600}\
+.fccPage{color:light-dark(#5f6368,#9aa0a6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40%}\
+.fccSpacer{flex:1}\
+.fccButton{border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));background:light-dark(#f6f6f6,var(--dark-toolbar-color));border-radius:4px;padding:3px 8px;cursor:pointer;font-size:12px;line-height:16px}\
+.fccButton:hover{background:light-dark(#ebebeb,#2b2e31)}\
+.fccToggles{display:flex;gap:14px;padding:6px 10px;border-bottom:1px solid light-dark(#e3e3e3,var(--dark-border-color));flex:none;font-size:12px}\
+.fccToggles label{display:flex;align-items:center;gap:5px;cursor:pointer}\
+.fccStatus{padding:5px 10px;font-size:12px;border-bottom:1px solid light-dark(#e3e3e3,var(--dark-border-color));flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+.fccStatus.fccBad{color:light-dark(#b3261e,#f28b82)}\
+.fccCode{flex:1 1 auto;min-height:0;overflow:auto;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;counter-reset:line;padding:6px 0}\
+.fccLine{display:flex;white-space:pre;padding-right:10px}\
+.fccLine::before{content:counter(line);counter-increment:line;flex:none;width:3.4em;padding-right:1.1em;text-align:right;color:light-dark(#9aa0a6,#7a7f85);user-select:none}\
+.fccLine.fccFromShape{cursor:pointer}\
+.fccLine.fccFromShape:hover,.fccIssue.fccFromShape:hover,.fccMessage.fccFromShape:hover{background:light-dark(#f1f3f4,#2b2e31)}\
+.fccLine.fccMark{background:light-dark(#fce8e6,#3a1f1c);box-shadow:inset 3px 0 0 light-dark(#b3261e,#f28b82)}\
+.fccIssues,.fccMessages{max-height:32%;overflow:auto;flex:none;font-size:12px;padding:4px 10px;border-top:1px solid light-dark(#e3e3e3,var(--dark-border-color))}\
+.fccIssue,.fccMessage{display:flex;gap:6px;padding:2px 0}\
+.fccIssue.fccFromShape,.fccMessage.fccFromShape{cursor:pointer}\
+.fccSeverity{flex:none;width:54px;font-weight:600}\
+.fcc-error{color:light-dark(#b3261e,#f28b82)}\
+.fcc-warning{color:light-dark(#9a6700,#fdd663)}\
+.fcc-note{color:light-dark(#5f6368,#9aa0a6)}\
+.fccWhere{flex:none;width:4.6em;color:light-dark(#5f6368,#9aa0a6)}\
+.fccText{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}\
+.fccCompiler{flex:none;display:flex;flex-direction:column;min-height:0;border-top:1px solid light-dark(var(--border-color),var(--dark-border-color))}\
+.fccCompilerHead{flex:none;display:flex;align-items:center;gap:6px;width:100%;border:0;background:light-dark(#f6f6f6,var(--dark-toolbar-color));padding:7px 10px;text-align:left;cursor:pointer;font-size:12px;overflow:hidden;white-space:nowrap}\
+.fccCompilerHead:hover{background:light-dark(#ebebeb,#2b2e31)}\
+.fccArrow{flex:none;width:1em}\
+.fccEmpty{color:light-dark(#5f6368,#9aa0a6);font-size:12px;padding:6px 10px}\
+.fccToolbarButton{flex:none;align-self:center;margin:2px 6px;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));border-radius:6px;background:light-dark(#f6f6f6,transparent);color:light-dark(#333,var(--dark-text-color));padding:3px 10px;font-size:12px;line-height:16px;text-decoration:none;cursor:pointer;user-select:none}\
+.fccToolbarButton:hover{background:light-dark(#ebebeb,#2b2e31)}\
+';
+
+  function element(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  // "1 error", "2 warnings"
+  function count(n, word) {
+    return n + ' ' + word + (n === 1 ? '' : 's');
+  }
+
+  function addStyle() {
+    if (document.getElementById('fccStyle')) return;
+    var style = element('style', '');
+    style.id = 'fccStyle';
+    style.textContent = STYLE;
+    document.head.appendChild(style);
+  }
+
+  function loadSettings() {
+    try {
+      return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORAGE) || '{}'));
+    } catch (e) {
+      return Object.assign({}, DEFAULTS);
+    }
+  }
+
+  function storeSettings(settings) {
+    // Without local storage the choice lasts until the page is reloaded.
+    try {
+      localStorage.setItem(STORAGE, JSON.stringify(settings));
+    } catch (e) { /* nothing to keep it in */ }
+  }
+
+  // Asks the helper. `problem` is what to show when it is not there, or refuses.
+  function ask(route, body) {
+    return fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (response) {
+        if (response.ok) return response.json();
+        return response.json().catch(function () { return {}; }).then(function (answer) {
+          throw new Error(response.status === 404
+            ? 'The FCC helper is not running here. Start it with "npm start" and open the address it prints.'
+            : answer.error || 'The helper answered ' + response.status + '.');
+        });
+      });
+  }
+
+  function install(ui) {
+    addStyle();
+    var settings = loadSettings();
+    var graph = ui.editor.graph;
+    var grid = ui.container;
+    var state = {
+      result: null, // what FCC.generate returned for the page; null when it has no shapes
+      code: '',
+      messages: null, // what the helper said about the code; null while that is not known
+      compiling: false,
+      problem: '', // why the helper could not be used, when it could not
+      saved: '', // where the code was last saved
+      failed: '', // why the page could not be read
+      sequence: 0, // an answer that is older than the code is dropped
+      highlight: 0, // the line of the code that is marked
+      timer: 0,
+      compileTimer: 0
+    };
+    var lineNodes = [];
+
+    var panel = element('div', 'fccPanel');
+    var grip = element('div', 'fccGrip');
+    var header = element('div', 'fccHeader');
+    var pageLabel = element('span', 'fccPage');
+    var compileButton = element('button', 'fccButton', 'Compile');
+    compileButton.title = 'Compile the code with g++ now (the helper does it; the program is not run)';
+    var copyButton = element('button', 'fccButton', 'Copy');
+    copyButton.title = 'Copy the code to the clipboard';
+    var saveButton = element('button', 'fccButton', 'Save');
+    saveButton.title = 'Write the code to a .cpp file (the helper does it)';
+    var hideButton = element('button', 'fccButton', 'Hide');
+    hideButton.title = 'Hide the panel (Extras ▸ FCC panel, or the FCC button in the toolbar, shows it again)';
+    header.append(element('span', 'fccTitle', 'FCC'), pageLabel, element('span', 'fccSpacer'), compileButton, copyButton, saveButton, hideButton);
+
+    var toggles = element('div', 'fccToggles');
+    function checkbox(label, checked, onChange) {
+      var input = element('input');
+      input.type = 'checkbox';
+      input.checked = checked;
+      input.addEventListener('change', function () { onChange(input.checked); });
+      var row = element('label', '');
+      row.append(input, document.createTextNode(label));
+      toggles.appendChild(row);
+      return input;
+    }
+    var compileToggle = checkbox('Compile on change', settings.compile, function (on) {
+      settings.compile = on;
+      storeSettings(settings);
+      if (on) compile();
+      else renderCompiler();
+    });
+    var autosaveToggle = checkbox('Autosave the .cpp', settings.autosave, function (on) {
+      settings.autosave = on;
+      storeSettings(settings);
+      if (on) save();
+    });
+
+    var status = element('div', 'fccStatus');
+    var codeBox = element('div', 'fccCode');
+    var issues = element('div', 'fccIssues');
+    issues.style.display = 'none';
+    var compiler = element('div', 'fccCompiler');
+    var compilerHead = element('button', 'fccCompilerHead');
+    var arrow = element('span', 'fccArrow');
+    var summary = element('span', '');
+    compilerHead.append(arrow, summary);
+    compilerHead.title = 'Show or hide what the compiler said';
+    var messagesBox = element('div', 'fccMessages');
+    messagesBox.style.display = 'none';
+    compiler.append(compilerHead, messagesBox);
+
+    panel.style.width = settings.width + 'px';
+    panel.append(grip, header, toggles, status, codeBox, issues, compiler);
+    grid.appendChild(panel);
+
+    // ---- what is shown -------------------------------------------------------------------
+
+    function shapeTitle(id) {
+      var node = id && state.result ? state.result.graph.nodes.get(id) : null;
+      return node ? node.title : '';
+    }
+
+    // Marks a line of the code and selects the shape it comes from.
+    function pick(line) {
+      var entry = state.result && state.result.ok ? state.result.lines[line - 1] : null;
+      if (!entry) return;
+      selectShape(entry.node); // first: selecting a shape marks its first line
+      state.highlight = line;
+      mark();
+      if (lineNodes[line - 1]) lineNodes[line - 1].scrollIntoView({ block: 'center' });
+    }
+
+    function selectShape(id) {
+      var cell = id ? graph.model.getCell(id) : null;
+      if (!cell) return;
+      graph.scrollCellToVisible(cell, true);
+      graph.setSelectionCell(cell);
+    }
+
+    function mark() {
+      lineNodes.forEach(function (row, index) {
+        row.classList.toggle('fccMark', index + 1 === state.highlight);
+      });
+    }
+
+    function renderCode() {
+      var result = state.result;
+      codeBox.textContent = '';
+      lineNodes = [];
+      if (!result) {
+        codeBox.appendChild(element('div', 'fccEmpty', 'This page has no shapes yet. Draw a flowchart, or open a .drawio file (File ▸ Open From ▸ Device): its C++ appears here.'));
+        return;
+      }
+      if (!result.ok) {
+        codeBox.appendChild(element('div', 'fccEmpty', 'There is no code to show until the problems below are solved.'));
+        return;
+      }
+      lineNodes = result.lines.map(function (line, index) {
+        var title = shapeTitle(line.node);
+        var row = element('div', title ? 'fccLine fccFromShape' : 'fccLine', line.text === '' ? ' ' : line.text);
+        row.dataset.line = String(index + 1);
+        if (title) {
+          row.title = 'From the shape "' + title + '". Click to select it.';
+          row.addEventListener('click', function () { pick(index + 1); });
+        }
+        return row;
+      });
+      lineNodes.forEach(function (row) { codeBox.appendChild(row); });
+      mark();
+    }
+
+    // Shows [{ severity, where, text, node, line }] as rows of a kind (fccIssue,
+    // fccMessage). A click on one that has a shape selects it, and marks its line.
+    function renderList(box, list, kind) {
+      box.textContent = '';
+      box.style.display = list.length ? '' : 'none';
+      list.forEach(function (item) {
+        var title = shapeTitle(item.node);
+        var row = element('div', title ? kind + ' fccFromShape' : kind);
+        row.append(element('span', 'fccSeverity ' + item.severity, item.severity), element('span', 'fccWhere', item.where || ''));
+        row.append(element('span', 'fccText', item.text + (title ? ' [shape "' + title + '"]' : '')));
+        if (title) {
+          row.title = 'Click to select the shape';
+          row.addEventListener('click', function () { if (item.line) pick(item.line); else selectShape(item.node); });
+        }
+        box.appendChild(row);
+      });
+    }
+
+    function renderIssues() {
+      var result = state.result;
+      renderList(issues, state.failed
+        ? [{ severity: 'error', text: state.failed }]
+        : (result ? result.diagnostics.map(function (d) { return { severity: d.severity, text: d.message, node: d.node }; }) : []), 'fccIssue');
+    }
+
+    function renderStatus() {
+      var result = state.result;
+      var text;
+      var bad = false;
+      if (state.problem) {
+        text = state.problem;
+        bad = true;
+      } else if (state.failed) {
+        text = 'The page could not be turned into code.';
+        bad = true;
+      } else if (!result) {
+        text = 'No shapes on this page.';
+      } else if (!result.ok) {
+        text = 'The diagram has ' + count(result.diagnostics.filter(function (d) { return d.severity === 'error'; }).length, 'error')
+          + '. Nothing is compiled until they are solved.';
+        bad = true;
+      } else {
+        var notes = result.diagnostics.length;
+        text = count(result.lines.length, 'line') + ' of C++' + (notes ? ', with ' + count(notes, 'note') + ' about the diagram below the code.' : '. The diagram has no problems.');
+        if (state.saved) text += ' Saved to ' + state.saved + '.';
+      }
+      status.textContent = text;
+      status.title = text;
+      status.classList.toggle('fccBad', bad);
+    }
+
+    function renderCompiler() {
+      var result = state.result;
+      var shown = (state.messages || []).filter(function (m) { return m.severity !== 'note'; }); // g++ notes explain the message before them
+      var errors = shown.filter(function (m) { return m.severity === 'error'; }).length;
+      var warnings = shown.filter(function (m) { return m.severity === 'warning'; }).length;
+      var text;
+      if (state.compiling) text = 'Compiling…';
+      else if (state.problem) text = 'Compiler: the helper is not available';
+      else if (!result || !result.ok) text = 'Compiler: nothing to compile';
+      else if (state.messages === null) text = settings.compile ? 'Compiler' : 'Compiler: off ("Compile on change" is not ticked)';
+      else text = 'Compiler: ' + (errors + warnings === 0 ? 'no errors, no warnings' : [errors ? count(errors, 'error') : '', warnings ? count(warnings, 'warning') : ''].filter(Boolean).join(', '));
+      arrow.textContent = settings.compilerOpen ? '▾' : '▸';
+      summary.textContent = text;
+
+      messagesBox.style.display = settings.compilerOpen ? '' : 'none';
+      if (!settings.compilerOpen) return;
+      var list;
+      if (state.problem) {
+        list = [{ severity: 'error', text: state.problem }];
+      } else {
+        list = shown.map(function (message) {
+          var entry = message.line > 0 && result ? result.lines[message.line - 1] : null;
+          return {
+            severity: message.severity,
+            where: message.line > 0 ? message.line + ':' + message.column : '',
+            text: message.text,
+            node: entry ? entry.node : null,
+            line: entry && entry.node ? message.line : 0
+          };
+        });
+      }
+      renderList(messagesBox, list, 'fccMessage');
+      if (!list.length) {
+        messagesBox.appendChild(element('div', 'fccEmpty', result && result.ok && state.messages !== null
+          ? 'g++ had nothing to say about this code.'
+          : 'Errors and warnings of the compiler appear here, under the code.'));
+      }
+    }
+
+    function render() {
+      var page = ui.currentPage;
+      pageLabel.textContent = page && page.getName ? page.getName() : '';
+      pageLabel.title = 'The C++ of this page' + (pageLabel.textContent ? ': ' + pageLabel.textContent : '');
+      renderCode();
+      renderIssues();
+      renderStatus();
+      renderCompiler();
+    }
+
+    // ---- the code ------------------------------------------------------------------------
+
+    // The shapes on the page: vertices that are not layers.
+    function shapeCount() {
+      var model = graph.model;
+      var count = 0;
+      for (var id in model.cells) {
+        var cell = model.cells[id];
+        if (cell.vertex && cell.parent && cell.parent !== model.root) count++;
+      }
+      return count;
+    }
+
+    function regenerate() {
+      clearTimeout(state.timer);
+      state.timer = 0;
+      if (settings.hidden) return;
+      var page = ui.currentPage;
+      state.failed = '';
+      try {
+        if (shapeCount() === 0) {
+          state.result = null;
+        } else {
+          // The page as it is now, uncompressed: a <mxGraphModel> element.
+          var model = ui.editor.getGraphXml(true);
+          state.result = FCC.generate(typeof model === 'string' ? model : mxUtils.getXml(model, '\n'),
+            { name: page && page.getName ? page.getName() : '' });
+        }
+      } catch (e) {
+        state.failed = 'FCC could not read the page: ' + e.message;
+        state.result = null;
+      }
+      var code = state.result && state.result.ok ? state.result.code : '';
+      if (code !== state.code) {
+        // What the helper said was about other code.
+        state.sequence++;
+        state.compiling = false;
+        state.messages = null;
+        state.problem = '';
+        state.saved = '';
+        state.highlight = 0;
+        clearTimeout(state.compileTimer);
+        if (code !== '') {
+          if (settings.compile) state.compileTimer = setTimeout(compile, 500);
+          if (settings.autosave) save();
+        }
+      }
+      state.code = code;
+      render();
+    }
+
+    function compile() {
+      var result = state.result;
+      if (!result || !result.ok) return;
+      var sequence = ++state.sequence;
+      state.compiling = true;
+      state.problem = '';
+      renderCompiler();
+      ask('compile', { code: result.code }).then(function (answer) {
+        if (sequence !== state.sequence) return; // the code changed meanwhile
+        state.compiling = false;
+        state.messages = answer.messages;
+        renderCompiler();
+        renderStatus();
+      }).catch(function (e) {
+        if (sequence !== state.sequence) return;
+        state.compiling = false;
+        state.messages = null;
+        state.problem = e.message;
+        renderCompiler();
+        renderStatus();
+      });
+    }
+
+    // Writes the code as <title of the diagram, or of the page>.cpp, through the helper.
+    function save() {
+      var result = state.result;
+      if (!result || !result.ok) return null;
+      var file = ui.getCurrentFile ? ui.getCurrentFile() : null;
+      var title = file && file.getTitle ? file.getTitle() : '';
+      var name = title || (ui.currentPage && ui.currentPage.getName ? ui.currentPage.getName() : '') || 'flowchart';
+      return ask('save', { name: name, code: result.code }).then(function (answer) {
+        state.saved = answer.path;
+        state.problem = '';
+        renderStatus();
+      }).catch(function (e) {
+        state.problem = e.message;
+        renderStatus();
+        renderCompiler();
+      });
+    }
+
+    function copy() {
+      if (!state.result || !state.result.ok || !navigator.clipboard) return;
+      navigator.clipboard.writeText(state.result.code).then(function () {
+        copyButton.textContent = 'Copied';
+        setTimeout(function () { copyButton.textContent = 'Copy'; }, 1200);
+      });
+    }
+
+    // A selected shape marks its first line in the code.
+    function followSelection() {
+      var result = state.result;
+      var cells = graph.getSelectionCells();
+      if (settings.hidden || !result || !result.ok || cells.length !== 1) return;
+      var index = result.lines.findIndex(function (line) { return line.node === cells[0].id; });
+      if (index < 0) return;
+      state.highlight = index + 1;
+      mark();
+      if (lineNodes[index]) lineNodes[index].scrollIntoView({ block: 'nearest' });
+    }
+
+    function setHidden(hidden) {
+      settings.hidden = hidden;
+      storeSettings(settings);
+      panel.style.display = hidden ? 'none' : '';
+      grid.style.gridTemplateColumns = hidden ? '' : GRID_WITH_PANEL;
+      ui.refresh(true); // the diagram takes the width back, or gives it up
+      if (!hidden) regenerate();
+    }
+
+    function toggleCompiler() {
+      settings.compilerOpen = !settings.compilerOpen;
+      storeSettings(settings);
+      renderCompiler();
+    }
+
+    // ---- wiring --------------------------------------------------------------------------
+
+    compileButton.addEventListener('click', compile);
+    copyButton.addEventListener('click', copy);
+    saveButton.addEventListener('click', save);
+    hideButton.addEventListener('click', function () { setHidden(true); });
+    compilerHead.addEventListener('click', toggleCompiler);
+
+    // The width of the panel: dragged at its left edge.
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      var right = panel.getBoundingClientRect().right;
+      var frame = 0;
+      var move = function (e) {
+        settings.width = Math.max(280, Math.min(right - e.clientX, window.innerWidth - 260));
+        panel.style.width = settings.width + 'px';
+        if (!frame) frame = requestAnimationFrame(function () { frame = 0; ui.refresh(true); });
+      };
+      var up = function () {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        storeSettings(settings);
+        ui.refresh(true);
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      move(e);
+    });
+
+    var action = ui.actions.addAction('fcc', function () { setHidden(!settings.hidden); });
+    action.setToggleAction(true);
+    action.setSelectedCallback(function () { return !settings.hidden; });
+    mxResources.parse('fcc=FCC panel');
+    var extras = ui.menus.get('extras');
+    var oldExtras = extras.funct;
+    extras.funct = function (menu, parent) {
+      oldExtras.apply(this, arguments);
+      ui.menus.addMenuItems(menu, ['-', 'fcc'], parent);
+    };
+
+    var toolbarButton = element('a', 'fccToolbarButton', 'FCC');
+    toolbarButton.title = 'Show or hide the FCC panel';
+    toolbarButton.addEventListener('click', function (e) {
+      e.preventDefault();
+      setHidden(!settings.hidden);
+    });
+    // The toolbar is a flex row; the button goes in front of its last group
+    // (Fullscreen, Format, Collapse), not on top of it.
+    var toolbarEnd = ui.toolbarContainer.querySelector('.geToolbarEnd');
+    ui.toolbarContainer.insertBefore(toolbarButton, toolbarEnd);
+
+    graph.model.addListener(mxEvent.CHANGE, function () {
+      // Typing and dragging change the model in bursts: wait for the end of one.
+      if (!state.timer) state.timer = setTimeout(regenerate, 250);
+    });
+    graph.selectionModel.addListener(mxEvent.CHANGE, followSelection);
+    ['pageSelected', 'pageRenamed', 'fileLoaded', 'fileCreated'].forEach(function (name) {
+      ui.addListener(name, regenerate);
+    });
+
+    setHidden(settings.hidden);
+  }
+
+  Draw.loadPlugin(function (ui) {
+    FCC.ui = ui; // the editor this plugin is in, for checks from the console
+    try {
+      install(ui);
+    } catch (e) {
+      if (window.console) console.log('FCC plugin could not start:', e);
+    }
+  });
+}());
