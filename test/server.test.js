@@ -231,7 +231,9 @@ test('the block for js/PostConfig.js hands the plugin to draw.io, whichever is u
   assert.deepEqual(run({}, { plugins: '0' }).urlParams, { plugins: '0' });
 });
 
-test('the command line: usage, wrong options, and what is refused', async () => {
+test('the command line: usage, wrong options, and what is refused', async (t) => {
+  const saveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-server-test-'));
+  t.after(() => fs.rmSync(saveDir, { recursive: true, force: true }));
   const run = (args) => execFileSync(process.execPath, [SERVER, ...args], { encoding: 'utf8' });
   assert.match(run(['--help']), /Serves draw\.io with the FCC panel/);
   assert.throws(() => run(['--port', 'abc']), /--port needs a number/);
@@ -242,7 +244,7 @@ test('the command line: usage, wrong options, and what is refused', async () => 
     assert.match(result.stderr, pattern);
   };
   fails(['--host', '0.0.0.0'], /not on this machine/);
-  fails(['--port', '0', '--save-dir', fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-server-test-')), '--host', '::ffff:127.0.0.1'], /not on this machine/);
+  fails(['--port', '0', '--save-dir', saveDir, '--host', '::ffff:127.0.0.1'], /not on this machine/);
 });
 
 test('with the real draw.io: the server starts, and a port in use is named', { skip: hasDrawio }, async (t) => {
