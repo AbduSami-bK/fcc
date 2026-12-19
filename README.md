@@ -38,7 +38,7 @@ int main() {
 | Command line (`bin/fcc.js`): generate, `--compile`, `--run` | done |
 | Samples (`samples/`): 10 flowcharts, compiled and run by `npm run check` | done |
 | Tested with draw.io desktop 32.8 (Flatpak): it opens and renders the files, and its re-saved files give the same C++ | done |
-| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: 21 tests against a stand-in browser, and checked in a browser with draw.io 32.8.0 |
+| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: 24 tests against a stand-in browser, and checked in a browser with draw.io 32.8.0 |
 | Local helper (`helper/`): serves draw.io with the plugin, and compiles with g++ for it | done |
 
 ## Draw in draw.io, with the panel
@@ -75,6 +75,15 @@ flowchart. The FCC panel is the column on the right:
 The helper compiles; it never runs the program (the command line's `--run`
 does). It listens on `127.0.0.1` only, and it compiles or saves for the
 draw.io it serves only, so another web page cannot use it.
+
+The helper takes the code as one file. An `#include` names a header, not a
+path (`<iostream>` or `<bits/stdc++.h>`, not `/etc/passwd` or `../x`), and it
+is written out, not built through a macro. There is no conditional
+compilation (`#if` and its kind, where `__has_include` lives) and no
+`#pragma`; `#define`, `#undef`, `#error`, `#warning` and `#line` are taken.
+After compiling, the helper looks at which files the compiler opened, so an
+include that reached a file by another way than its text shows is not
+compiled either. The command line compiles whatever it is given.
 
 Options of the helper: `--port N` (default 8631), `--save-dir DIR` (default
 `out`). In the address, `?p=` loads draw.io without any plugin, and
@@ -174,7 +183,7 @@ show exactly `samples/shapes.expected.cpp`, and the compiler panel must say
 FCC was built by AI models, directed by the project owner.
 
 - **[AbduSami-bK](https://github.com/AbduSami-bK)**: idea, design and direction.
-- **GLM (Z.ai), in ZCode**: the implementation: the generator, the command
+- **GLM 5.4 Max (Z.ai), in ZCode**: the implementation: the generator, the command
   line, the samples and the tests. Also the helper (the download of draw.io
   with its checksum, the server) and the draw.io plugin.
 - **Claude Opus 5.5 (Anthropic), in Claude Code**: the review. Also the fixes:

@@ -109,6 +109,31 @@ FCC (Flow-Chart-to-C++) turns a draw.io flowchart into C++17:
   appear here") was put into a box that `renderList` had just hidden, so it
   was never seen; and a page that could not be read said "This page has no
   shapes yet" in the code box.
+- **What the helper compiles, read in two layers (20 Dec).** The first layer
+  reads the directives as a compiler does: spliced lines joined, comments gone
+  (raw strings taken whole, or a "/*" in one hides the lines after it), once
+  with trigraphs and once without, because a "??/" at the end of a line is a
+  splice only for compilers before C++17. In each reading a directive counts
+  as written: only `#include`, `#define`, `#undef`, `#error`, `#warning` and
+  `#line` are taken, so a directive named through a macro (`#define X include`,
+  `#X`) is refused. The conditional directives are refused too: `__has_include`
+  lives in them, and token pasting can build its name, which no reading of a
+  text sees for certain. `#pragma` is refused (`#pragma GCC dependency` tests
+  for a file). An include names a header: a plain name, or one under plain
+  names, with no root, no `..` and no backslash, so the compiler can look in
+  the directories of the system headers only. The second layer does not read
+  the text: the compiler names every file it opens as an include (`-H`), and
+  one outside those directories, or the directory it compiled in, is refused
+  whatever the text looked like. Before 20 Dec a spliced `#include`, the `%:`
+  digraph, `<../x>`, a macro-named directive and a pasted `__has_include` all
+  passed the check (the first three were found by two reviews, the others
+  while fixing those).
+- **Saving goes through a temporary file nobody can guess (20 Dec).** It is
+  opened exclusively, under a random name, with mode 0600, and renamed over
+  the target; it gets the permissions of any file of the user first. The name
+  was `<target>.<pid>.tmp`, opened with `writeFileSync`: a link planted under
+  it was followed, and whatever it pointed to was overwritten (found by a
+  review, which reproduced it).
 
 ## Progress log
 
@@ -127,6 +152,7 @@ FCC (Flow-Chart-to-C++) turns a draw.io flowchart into C++17:
 | Sat 19 Dec 09:52 | Light mode checked as well. README, this log, CONTRIBUTORS, `docs/panel.png` and `docs/panel-error.png`. |
 | Sun 20 Dec 01:20 | At the owner's request, `glm/helper-plugin` (4e3a17c) pushed to `origin` on GitHub; nothing was uncommitted. |
 | Sun 20 Dec 01:25–01:35 | Branch `glm/panel-tests` from `glm/helper-plugin`: 21 tests of the panel against a stand-in browser. They found two defects of the panel, both small, both fixed on that branch. `npm test`: 97 of 97. `npm run check`: 10 of 10. |
+| Sun 20 Dec 01:40–01:57 | Two reviews of `glm/helper-plugin` (AntiGravity, GitHub Copilot) came through the owner. Branch `glm/review-fixes` from `glm/panel-tests`. Blocking: the include check of the helper (bypassed by spliced lines, the `%:` digraph, `<../`), and saving through a predictable temporary name. Also the colours of the panel's labels, a draw.io without a toolbar, the zip reader on a cut-short archive and on Node 18, a redirect without an address. `npm test`: 106 of 106. Checked in the real draw.io and through the real helper. |
 
 ## Next steps
 
@@ -156,8 +182,10 @@ Nothing of the brief is open. Ideas, not started, in the order I would take them
   Firefox and Safari were not tried.
 - `npm test` runs the logic of the panel against a stand-in browser (since
   20 Dec). It lays nothing out: the look, the themes and the panel's place in
-  the real draw.io are checked in a browser only. The two fixes of 20 Dec
-  were not looked at in a browser.
+  the real draw.io are checked in a browser only. The two fixes of the tests
+  of the panel were looked at in a browser on 20 Dec as well.
+- The helper needs a compiler that says where it looks for `<headers>` (g++
+  and clang++ do). With another, every include is refused.
 
 ## Open questions
 
@@ -255,7 +283,8 @@ read; a panel that cannot start.
 **Not covered.** Anything that needs layout: the width the grid gives the
 panel, the look in light and dark mode, the themes, and draw.io itself (its
 loader, its menus and toolbar classes). The two fixes above are covered by
-the tests and were not looked at in a browser.
+the tests, and were seen in the real draw.io on 20 Dec: the sentence of the
+compiler box where it was not seen before, and a page that cannot be read.
 
 **Pitfalls met while writing them** (for the next one):
 
@@ -266,3 +295,50 @@ the tests and were not looked at in a browser.
 - A page without shapes is not read at all, and an issue about a shape that is
   in no graph gets no `[shape "…"]`.
 - The server wants its `vendor/` directory to exist, empty as it may be.
+
+## 2026-12-20: two reviews of the helper and the plugin (GLM)
+
+Branch `glm/review-fixes`, from `glm/panel-tests` (c75d896). `npm test`: 106
+of 106. `npm run check`: 10 of 10.
+
+The owner sent two reviews of `glm/helper-plugin` (4e3a17c), by AntiGravity
+and by GitHub Copilot. Every finding was repeated on the code first, then
+fixed; each fix has a test.
+
+| Finding | What was true | Fix |
+|---|---|---|
+| **Blocking.** The include check of the helper can be bypassed (both reviews) | True, and more than the reviews listed: a spliced line, the `%:` digraph for `#`, a trigraph, `<../x>`, a directive named through a macro, `__has_include` pasted together, and `#pragma GCC dependency` all passed. A raw string holding a `/*` hid the lines after it from the comment stripper as well. | Read in two layers: the decisions above. Each of these is refused now, by name. |
+| **Blocking.** Saving writes through a predictable temporary path (Copilot) | True: `<target>.<pid>.tmp` and `writeFileSync`, so a link planted under the name was followed. | An exclusive temporary file under a random name (mode 0600), then renamed. |
+| The labels of the panel have no colour (both reviews) | True: the classes were `error`, `warning`, `note`; the style sheet has `.fcc-error` and so on. | `fccSeverity fcc-<severity>`. Seen in the real draw.io: the note grey, the error red. |
+| The zip reader crashes on a cut-short archive; no checksum on Node 18 (AntiGravity) | True. | Bounds checks with a message; a CRC-32 of its own where `zlib.crc32` is missing. |
+| A draw.io without a toolbar: the panel does not start (AntiGravity) | True: `install` threw, and draw.io was left without the panel. | The button goes to the end of the toolbar, or is left out; the same for the Extras menu. The action remains. |
+| Hiding the panel leaves its waits standing (AntiGravity) | True: a hidden panel still asked for a compile. | Both waits are dropped when it is hidden. |
+| A clipboard that refuses: a promise nobody handles (AntiGravity) | True. | The button says "Not copied" for a moment. |
+| Small things (AntiGravity) | `PostConfig.js` was matched with regard to case; a redirect without an address threw inside the download; the credits named `GLM (Z.ai)`. | Matched without regard to case; a clear error; the credits say `GLM 5.4 Max (Z.ai)`, as the review says the owner noted. |
+
+**What the first layer refuses that a compiler would take.** `#if` and its
+kind, `#pragma`, `#include_next`, `#import`, `#embed`, and any directive that
+is not written out. A diagram with `#define` and `#undef` is fine. The README
+says so.
+
+**What is not covered.**
+
+- The second layer needs the compiler to say where it looks for headers. With
+  one that does not, every include is refused.
+- The helper is for the owner's own machine and answers the draw.io it serves
+  only. It is no sandbox: a compiler trick that is not known yet would still
+  open a file while compiling. The second layer sees it after the fact, by
+  what was opened, and shows nothing of it.
+- The command line (`bin/fcc.js`) compiles whatever it is given, as before.
+- Not tried: another compiler than g++ (clang++), another system than Linux.
+
+**Checked in the real draw.io 32.8.0** (the in-app browser, dark mode): the
+note and the error label with their colours; a compile of the sample with an
+error through both layers ("1 error", the shape named); the compiler box and
+its sentence. Through the real helper: seven bypasses refused with 400,
+`<iostream>` and `<bits/stdc++.h>` compiled, a save with mode 0644 and nothing
+left behind.
+
+**Open.** The commits carry `Co-Authored-By: GLM (Z.ai)`, as the earlier ones
+do; the README and CONTRIBUTORS now say `GLM 5.4 Max (Z.ai)`. Say which the
+commits should carry.
