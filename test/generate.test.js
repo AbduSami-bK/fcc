@@ -131,6 +131,8 @@ test('init, test, body, step drawn as a loop comes out as a for loop', () => {
     'std::cout << sum << \'\\n\';',
     'return 0;'
   ]);
+  // A compiler message on the for line points at the shape that starts the loop.
+  assert.equal(result.lines.find((line) => line.text.includes('for (')).node, 'init');
 });
 
 test('nested for loops with a continue path and a break path', () => {
