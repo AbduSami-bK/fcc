@@ -66,7 +66,8 @@
           break;
         case 'for': {
           const one = (n) => labels.processLines(n.lines)[0].replace(/;$/, '');
-          push(`for (${one(item.init)}; ${labels.condition(item.cond.lines)}; ${one(item.step)}) {`, node);
+          // A message on this line points at the shape that starts the loop.
+          push(`for (${one(item.init)}; ${labels.condition(item.cond.lines)}; ${one(item.step)}) {`, item.init.id);
           render(item.body, depth + 1, byId, out, diagnostics);
           push('}', null);
           break;

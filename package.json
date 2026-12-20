@@ -13,6 +13,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "node test/check-samples.js",
+    "setup": "node helper/setup-drawio.js",
+    "start": "node helper/server.js --open",
     "samples": "node tools/build-samples.js",
     "shapes": "python3 tools/make-shapes-sample.py"
   }
