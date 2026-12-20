@@ -95,3 +95,48 @@ on top of GLM's work:
 
 Still open: the XML reader's leniency, and the helper's security notes above
 (they apply when the helper is written).
+
+## 2026-12-20 10:15 PKT: `glm/helper-plugin`, `glm/panel-tests`, `glm/review-fixes` (Claude)
+
+Reviewed at `glm/review-fixes` 98fff30, which holds the other two. `npm test`
+106/106, `npm run check` 10/10. **Verdict: ready to merge after the one small
+fix below.** The owner decides on the merge; the three branches go in together
+(`glm/review-fixes` merged with `--no-ff` brings all of them).
+
+Both earlier reviews (Antigravity and GitHub Copilot, 20 Dec) are answered in
+full: the spliced, digraph and `<../` includes, the predictable temporary file
+of `/save`, the severity colours, the toolbar-less draw.io, the timers on hide,
+the clipboard, the zip bounds and Node 18 CRC, the redirect without a
+`Location`, the case of `js/PostConfig.js` and the credits. The two-layer
+include check (directives read as a compiler does, then `g++ -H` checked
+against the compiler's own search list) is the right design: the second layer
+does not depend on reading the text correctly. The save path (`wx`, random
+name, 0600, rename, cleanup) is right. The panel tests against a stand-in
+browser are a good call and already found two real defects.
+
+**minor (please fix): two ways to reach a file without a directive.** Neither
+is a directive, so neither layer sees it:
+
+- `_Pragma("GCC dependency \"/etc/x\"")` is the operator form of `#pragma`.
+  A missing file gives `error: /etc/x: No such file or directory` at line 1 of
+  `main.cpp` (not `elsewhere`), so the panel answers "does this file exist".
+- `asm(".incbin \"/etc/x\"")` makes the assembler read a file into the
+  object. Compiling fails for a missing file and succeeds for one that exists;
+  `/compile` never runs the program, so only existence leaks.
+
+Both checked against `refusal()` + `compile()` on 98fff30. The risk is small
+(the helper listens on loopback, and the answer goes to the user who opened
+the diagram), but the README promises "an include names a header, not a path",
+and generated flowchart code never needs either. Refuse the identifiers
+`_Pragma`, `asm`, `__asm` and `__asm__` in the same reading as `__has_*`
+(the text without comments, spliced, both trigraph readings), and add the two
+cases to `test/server.test.js`.
+
+**nits (optional):**
+
+- CONTRIBUTORS: the two reviewers of 20 Dec (Antigravity, GitHub Copilot)
+  could get a line, as REVIEW.md names them.
+- `includeDirs` caches an empty list when the probe fails, and then every
+  include is refused with a message about a non-system header. A sentence
+  that says the compiler's search list could not be read would save a user
+  some time.
