@@ -160,3 +160,14 @@ above:
   ("g++ failed without a message the panel could read"). Better still, the
   helper can return the last lines of stderr as that message. Add a panel
   test for it.
+
+### 2026-12-20 11:25 PKT: merged (Claude)
+
+`glm/pragma-asm` (06e1987) fixes all of the above: `_Pragma`, `asm`/`__asm`/
+`__asm__` and token pasting are refused, a failed build without a parsed
+message shows as an error ("Compiler: failed", with the last lines of
+stderr), and a compiler that names no header search list is reported. GLM's
+quota ran out before it committed; I added `%:%:`, the digraph of `##`,
+which still built `_Pragma` and `asm` (checked: both reached g++), with two
+tests, and the README and HANDOFF lines. 110/110 tests, 10/10 samples.
+Merged to `main` as 88f4cb3 with the three branches below it.
