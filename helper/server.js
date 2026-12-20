@@ -130,6 +130,17 @@ const HEADER = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.+-]*)*
 // sees for certain. Not #pragma: "#pragma GCC dependency" tests for a file.
 const DIRECTIVES = new Set(['include', 'define', 'undef', 'error', 'warning', 'line']);
 
+// What reaches a file without a directive. _Pragma is the operator form of
+// #pragma ("GCC dependency" tests for a file); asm lets the assembler read one
+// (.incbin reads /dev/zero without end). ## pastes two names into one, so it
+// builds "_Pragma" or "asm" out of halves that the text does not show: g++
+// takes both (checked). None is in the code the generator writes.
+const NOT_DIRECTIVES = /\b(?:__has_\w*|_Pragma|__asm__|__asm|asm)\b/g;
+const WHY = {
+  _Pragma: 'the operator form of #pragma',
+  asm: 'which lets the assembler read a file'
+};
+
 // What makes the compiler open a file by its path, or test whether one is
 // there. A directive counts as written: one through a macro (#define X include,
 // then #X) is not in the list, and the operand of an include is not expanded.
@@ -140,8 +151,14 @@ function refusals(code) {
   const read = (text) => withoutComments(unsplice(text)).replace(new RegExp(RAW, 'g'), '""');
   const plain = read(code);
   for (const text of new Set([plain, read(untrigraph(code))])) {
-    const has = /\b__has_\w*/.exec(text);
-    if (has) refused.push(`${has[0]}, which looks for a file`);
+    // Names count outside every string as well: "asm" in a message is not code.
+    const names = text.replace(new RegExp(LITERAL, 'g'), '""');
+    for (const found of names.matchAll(NOT_DIRECTIVES)) {
+      refused.push(found[0].startsWith('__has_') ? `${found[0]}, which looks for a file` : `${found[0]}, ${WHY[found[0].startsWith('__asm') ? 'asm' : found[0]]}`);
+    }
+    // %:%: is the digraph of ##, and pastes the same.
+    const paste = /##|%:%:/.exec(names);
+    if (paste) refused.push(`${paste[0]}, which can build any of these names`);
     for (const line of text.split('\n')) {
       const directive = /^[ \t]*(?:#|%:)[ \t]*([A-Za-z_]\w*)?(.*)$/.exec(line);
       if (!directive) continue;
@@ -165,13 +182,15 @@ function refusal(code) {
 }
 
 // Where the compiler looks for <headers>: got from the compiler itself, so it
-// holds for any of them that says it (g++ and clang++ do).
+// holds for any of them that says it (g++ and clang++ do). null when the
+// compiler did not say: nothing is kept then, so the next request asks again.
 const includeDirectories = new Map();
 function includeDirs(cxx) {
   if (!includeDirectories.has(cxx)) {
     const probe = spawnSync(cxx, ['-E', '-x', 'c++', '-v', '-'], { input: '', encoding: 'utf8', timeout: 10000 });
     const listing = /#include <\.\.\.> search starts here:\r?\n([\s\S]*?)\r?\nEnd of search list\./.exec(String(probe.stderr || ''));
-    includeDirectories.set(cxx, listing ? listing[1].split(/\r?\n/).map((dir) => path.resolve(dir.replace(/\s*\(framework directory\)$/, '').trim())) : []);
+    if (!listing) return null;
+    includeDirectories.set(cxx, listing[1].split(/\r?\n/).map((dir) => path.resolve(dir.replace(/\s*\(framework directory\)$/, '').trim())));
   }
   return includeDirectories.get(cxx);
 }
@@ -184,7 +203,7 @@ function within(dir, file) {
 // The files the compiler opened as an include that are neither the system's nor
 // in the directory it compiled in: reached by a path, whatever the text looked like.
 function strays(built, cxx) {
-  const allowed = [built.dir, ...includeDirs(cxx)];
+  const allowed = [built.dir, ...(includeDirs(cxx) || [])];
   return built.headers.filter((file) => !allowed.some((dir) => within(dir, file)));
 }
 
@@ -267,11 +286,14 @@ function createServer(options) {
     const body = await readJson(request);
     if (!body || typeof body.code !== 'string') throw { status: 400, error: 'Send { code: "the C++" }.' };
     const refused = refusal(body.code);
-    if (refused) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path, and there is no conditional compilation and no #pragma. Refused: ${refused}.` };
+    if (refused) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path, and there is no conditional compilation, no #pragma or _Pragma, no inline assembler and no token pasting. Refused: ${refused}.` };
     const cxx = process.env.CXX || 'g++';
     const built = compile(body.code, { cxx, traceIncludes: true });
     // A file outside the directories of the system headers was reached by a
     // path, which the text above refuses as well; this holds whatever the text looked like.
+    if (built.headers.length > 0 && includeDirs(cxx) === null) {
+      throw { status: 500, error: `The helper could not read where ${cxx} looks for headers (what ${cxx} says with -v holds no search list), so it cannot check what the code includes.` };
+    }
     const outside = strays(built, cxx)[0];
     if (outside) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path. Refused: #include ${outside}, which is not a system header.` };
     replyJson(response, 200, { ok: built.ok, status: built.status, messages: built.messages.map(publicMessage) });

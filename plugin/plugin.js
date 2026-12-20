@@ -120,6 +120,7 @@
       result: null, // what FCC.generate returned for the page; null when it has no shapes
       code: '',
       messages: null, // what the helper said about the code; null while that is not known
+      built: null, // whether the last compile succeeded (answer.ok); null while that is not known
       compiling: false,
       problem: '', // why the helper could not be used, when it could not
       saved: '', // where the code was last saved
@@ -307,7 +308,7 @@
       else if (state.problem) text = 'Compiler: the helper is not available';
       else if (!result || !result.ok) text = 'Compiler: nothing to compile';
       else if (state.messages === null) text = settings.compile ? 'Compiler' : 'Compiler: off ("Compile on change" is not ticked)';
-      else text = 'Compiler: ' + (errors + warnings === 0 ? 'no errors, no warnings' : [errors ? count(errors, 'error') : '', warnings ? count(warnings, 'warning') : ''].filter(Boolean).join(', '));
+      else text = 'Compiler: ' + (errors + warnings === 0 ? (state.built === false ? 'failed' : 'no errors, no warnings') : [errors ? count(errors, 'error') : '', warnings ? count(warnings, 'warning') : ''].filter(Boolean).join(', '));
       arrow.textContent = settings.compilerOpen ? '▾' : '▸';
       summary.textContent = text;
 
@@ -316,6 +317,9 @@
       var list;
       if (state.problem) {
         list = [{ severity: 'error', text: state.problem }];
+      } else if (state.built === false && shown.length === 0) {
+        // A build that failed and said nothing the panel could read: one error, so that it does not pass for success.
+        list = [{ severity: 'error', text: 'The build failed without a message the panel could read.' }];
       } else {
         list = shown.map(function (message) {
           var entry = message.line > 0 && result ? result.lines[message.line - 1] : null;
@@ -385,6 +389,7 @@
         state.sequence++;
         state.compiling = false;
         state.messages = null;
+        state.built = null;
         state.problem = '';
         state.saved = '';
         state.highlight = 0;
@@ -409,12 +414,14 @@
         if (sequence !== state.sequence) return; // the code changed meanwhile
         state.compiling = false;
         state.messages = answer.messages;
+        state.built = typeof answer.ok === 'boolean' ? answer.ok : null;
         renderCompiler();
         renderStatus();
       }).catch(function (e) {
         if (sequence !== state.sequence) return;
         state.compiling = false;
         state.messages = null;
+        state.built = null;
         state.problem = e.message;
         renderCompiler();
         renderStatus();

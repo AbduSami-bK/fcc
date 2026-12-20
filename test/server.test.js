@@ -182,7 +182,19 @@ test('compile refuses code that would make g++ open a file, and bad requests', a
     ['#import <stdio.h>', '#import'],
     ['#embed "x.bin"', '#embed'],
     ['#include <..\\etc\\passwd>', '#include <..\\etc\\passwd>'],
-    ['#include "a/../b.h"', '#include "a/../b.h"']
+    ['#include "a/../b.h"', '#include "a/../b.h"'],
+    // Found by the review of the architect and by Codex on 20 Dec: not directives, so neither layer saw them.
+    ['_Pragma("GCC dependency \\"/etc/passwd\\"")\nint main() {}', '_Pragma'], // the operator form of #pragma
+    ['int main() { _Pr\\\nagma("GCC dependency \\"/etc/passwd\\""); }', '_Pragma'], // a spliced name
+    ['asm(".incbin \\"/etc/passwd\\"");\nint main() {}', 'asm'],
+    ['__asm__(".incbin \\"/dev/zero\\"");\nint main() {}', '__asm__'],
+    ['__asm volatile(".incbin \\"/etc/passwd\\"")\nint main() {}', '__asm'],
+    // Both are built by pasting as well, and g++ takes the result (checked on GCC 16).
+    ['#define P _##Pragma\nP("GCC dependency \\"/etc/passwd\\"")\nint main() {}', '##'],
+    ['#define A a##sm\nA(".incbin \\"/etc/passwd\\"");\nint main() {}', '##'],
+    // The digraph of ## pastes the same (found by the architect, 20 Dec).
+    ['#define P _%:%:Pragma\nP("GCC dependency \\"/etc/passwd\\"")\nint main() {}', '%:%:'],
+    ['#define A a%:%:sm\nA(".incbin \\"/etc/passwd\\"");\nint main() {}', '%:%:']
   ]) {
     const answer = await f.post('/compile', { code });
     assert.equal(answer.status, 400, code);
@@ -192,6 +204,43 @@ test('compile refuses code that would make g++ open a file, and bad requests', a
   assert.equal((await f.post('/compile', {})).status, 400);
   assert.equal((await f.post('/compile', { code: 'int main() {}'.padEnd(600 * 1024, ' ') + '\n' })).status, 413);
   assert.equal((await raw(f.port, 'GET', '/compile', {})).status, 405);
+});
+
+test('what is refused as code is not refused in a string or a comment', { skip: needsGxx }, async (t) => {
+  const f = await fixture(t, APP);
+  const code = [
+    '// asm(".incbin") and _Pragma("x") in a comment: ## pastes nothing here',
+    '/* #include "/etc/passwd" */',
+    '#include <iostream>',
+    'int main() { std::cout << "asm _Pragma __has_include ## a##b\\n"; }',
+    'const char* raw = R"x(asm(".incbin \\"/etc/x\\"") ##)x";'
+  ].join('\n');
+  assert.equal(refusal(code), null);
+  const answer = JSON.parse((await f.post('/compile', { code })).text);
+  assert.equal(answer.ok, true, JSON.stringify(answer.messages));
+  assert.deepEqual(answer.messages, []);
+});
+
+test('a compiler that does not say where it looks for headers is named as such, and nothing of that is kept', { skip: needsGxx }, async (t) => {
+  const f = await fixture(t, APP);
+  // Compiles like g++, but answers the question (-E -v) with nothing until a file appears next to it.
+  const silent = path.join(f.root, 'cxx-silent');
+  fs.writeFileSync(silent, '#!/bin/sh\nif [ "$1" = -E ]; then\n  [ -e "$0.ok" ] && exec g++ "$@"\n  exit 1\nfi\nexec g++ "$@"\n');
+  fs.chmodSync(silent, 0o755);
+  assert.equal(includeDirs(silent), null);
+  fs.writeFileSync(`${silent}.ok`, '');
+  assert.ok(includeDirs(silent).length > 0, 'the failed probe was not kept: the compiler was asked again');
+
+  // A request with a compiler that never says: not "not a system header" for every include.
+  const quiet = path.join(f.root, 'cxx-quiet');
+  fs.writeFileSync(quiet, '#!/bin/sh\n[ "$1" = -E ] && exit 1\nexec g++ "$@"\n');
+  fs.chmodSync(quiet, 0o755);
+  const before = process.env.CXX;
+  t.after(() => { if (before === undefined) delete process.env.CXX; else process.env.CXX = before; });
+  process.env.CXX = quiet;
+  const answer = await f.post('/compile', { code: '#include <iostream>\nint main() { std::cout << 1; }\n' });
+  assert.equal(answer.status, 500, answer.text);
+  assert.match(JSON.parse(answer.text).error, /could not read where .* looks for headers/);
 });
 
 test('save writes <name>.cpp where the helper was told, and says where', async (t) => {

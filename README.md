@@ -81,6 +81,9 @@ path (`<iostream>` or `<bits/stdc++.h>`, not `/etc/passwd` or `../x`), and it
 is written out, not built through a macro. There is no conditional
 compilation (`#if` and its kind, where `__has_include` lives) and no
 `#pragma`; `#define`, `#undef`, `#error`, `#warning` and `#line` are taken.
+Nor are the ways to reach a file without a directive: `_Pragma`, inline
+assembler (`asm`, `__asm`, `__asm__`), and token pasting (`##`, `%:%:`),
+which could build those names. A comment or a string may hold any of them.
 After compiling, the helper looks at which files the compiler opened, so an
 include that reached a file by another way than its text shows is not
 compiled either. The command line compiles whatever it is given.

@@ -303,6 +303,14 @@ test('the helper is asked to compile 500 ms after the code is there, with the co
   assert.deepEqual(h.list('.fccMessages'), ['g++ had nothing to say about this code.']);
 });
 
+test('a build that failed and said nothing the panel could read is one error, not "nothing to say"', async (t) => {
+  // What the panel got for a failing assembler before the helper passed on the last lines (Codex, 20 Dec).
+  const h = await panel(t, { ask: () => ({ status: 200, body: { ok: false, status: 1, messages: [] } }) });
+  await h.advance(500);
+  assert.equal(h.summary(), 'Compiler: failed');
+  assert.deepEqual(h.list('.fccMessages'), ['errorThe build failed without a message the panel could read.']);
+});
+
 test('what the compiler said is listed by line, without the notes; a click marks the line and selects its shape', async (t) => {
   const h = await panel(t, { ask: () => ({ status: 200, body: { messages: [
     { severity: 'error', line: 5, column: 9, text: 'x was not declared' },

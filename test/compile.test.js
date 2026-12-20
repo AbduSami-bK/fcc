@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { spawnSync } = require('child_process');
 const { compile, parseDiagnostics, includeTrace } = require('../helper/compile');
 
@@ -67,6 +69,26 @@ test('a missing compiler is reported, not thrown', { skip }, () => {
   assert.equal(result.ok, false);
   assert.equal(result.messages.length, 1);
   assert.match(result.messages[0].text, /was not found/);
+});
+
+test('a failed build that said nothing in a known form is one error with the last lines, not silence', async (t) => {
+  // What an error of the assembler looks like: no "file:line:column: kind: text" anywhere.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const compiler = (script) => {
+    const cxx = path.join(dir, 'cxx');
+    fs.writeFileSync(cxx, script);
+    fs.chmodSync(cxx, 0o755);
+    return cxx;
+  };
+  const noisy = compiler('#!/bin/sh\necho "/tmp/x.s: Assembler messages:" >&2\necho "/tmp/x.s: Error: can\'t open it" >&2\necho "   " >&2\nexit 1\n');
+  const failed = compile('int main() {}', { cxx: noisy });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.messages, [{ severity: 'error', line: 0, column: 0, text: `${noisy} failed:\n/tmp/x.s: Assembler messages:\n/tmp/x.s: Error: can't open it` }]);
+  const mute = compiler('#!/bin/sh\nexit 3\n');
+  assert.deepEqual(compile('int main() {}', { cxx: mute }).messages, [
+    { severity: 'error', line: 0, column: 0, text: `${mute} failed (status 3) without a message.` }
+  ]);
 });
 
 test('with a directory of the caller the program is kept there', { skip }, () => {

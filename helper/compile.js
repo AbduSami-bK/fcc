@@ -93,6 +93,12 @@ function compile(code, options) {
     }
     const stderr = String(result.stderr || '');
     const messages = parseDiagnostics(stderr, result.status !== 0);
+    if (result.status !== 0 && messages.length === 0) {
+      // A failed build of which nothing was in a known form (an error of the
+      // assembler, say) is one message with the last lines: it is not silence.
+      const last = stderr.split('\n').map((line) => line.trimEnd().slice(0, 300)).filter(Boolean).slice(-4).join('\n');
+      messages.push({ severity: 'error', line: 0, column: 0, text: last ? `${cxx} failed:\n${last}` : `${cxx} failed (status ${result.status}) without a message.` });
+    }
     // Paths as they are on disk, against the directory the compiler ran in.
     const headers = settings.traceIncludes ? includeTrace(stderr).map((file) => real(path.resolve(dir, file))) : [];
     const ok = result.status === 0;
