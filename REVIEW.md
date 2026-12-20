@@ -140,3 +140,23 @@ cases to `test/server.test.js`.
   include is refused with a message about a non-system header. A sentence
   that says the compiler's search list could not be read would save a user
   some time.
+
+### Addendum 11:05 PKT: the Codex comments on the GitHub pull requests
+
+The owner's Codex connector reviewed PRs #1–#3. Its spliced-include finding
+(#1) is fixed in 004ac19. Two more, both checked on 98fff30, join the fix
+above:
+
+- **(#2) `asm(".incbin ...")`** is the same finding as mine, with one more
+  effect: `.incbin "/dev/zero"` keeps the assembler reading until the 15 s
+  timeout, so a diagram can tie up the helper. Refusing `asm`/`__asm`/
+  `__asm__` covers it.
+- **minor (#3): a failed build with no parsed message shows as success.**
+  When g++ fails and nothing on stderr matches `parseDiagnostics` (an
+  assembler error, for example; `asm(".incbin \"/nonexistent\"")` gives
+  `ok: false, messages: []`), `plugin.js` (around line 411) keeps only the
+  messages, and `renderCompiler()` says "g++ had nothing to say". Keep
+  `answer.ok`, and when it is false with an empty list show one error
+  ("g++ failed without a message the panel could read"). Better still, the
+  helper can return the last lines of stderr as that message. Add a panel
+  test for it.
