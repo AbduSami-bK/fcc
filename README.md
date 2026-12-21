@@ -181,6 +181,20 @@ show exactly `samples/shapes.expected.cpp`, and the compiler panel must say
 - The tests of the panel lay nothing out. The look, the themes and the place
   of the panel in the real draw.io are checked in a browser only.
 
+## License
+
+FCC is under the [MIT License](LICENSE). This repository contains no
+third-party code and has no npm dependencies.
+
+- **draw.io** is not part of this repository: `npm run setup` downloads it from
+  its own release page into `vendor/`. Its code is under Apache-2.0. Its icons,
+  stencils and templates have
+  [extra terms](https://github.com/jgraph/drawio#license): they may not be used
+  in Atlassian products or distributed through the Atlassian marketplace. If you
+  pass on a copy of `vendor/`, those licences go with it.
+- **FCC is an independent project.** It is not affiliated with or endorsed by
+  draw.io, which is a registered trademark of its owner.
+
 ## Contributors
 
 FCC was built by AI models, directed by the project owner.

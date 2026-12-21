@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "FCC (Flow-Chart-to-C++): turn draw.io flowcharts into C++17, compiled locally with g++",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "bin": {
     "fcc": "bin/fcc.js"
   },
