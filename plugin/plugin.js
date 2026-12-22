@@ -59,6 +59,11 @@
 .fccCompilerHead:hover{background:light-dark(#ebebeb,#2b2e31)}\
 .fccArrow{flex:none;width:1em}\
 .fccEmpty{color:light-dark(#5f6368,#9aa0a6);font-size:12px;padding:6px 10px}\
+.fccSamples{padding:2px 10px 8px;font-size:12px}\
+.fccSamplesHead{color:light-dark(#5f6368,#9aa0a6);padding:4px 0}\
+.fccSample{display:block;width:100%;margin:3px 0;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));background:light-dark(#f6f6f6,var(--dark-toolbar-color));border-radius:4px;padding:4px 8px;text-align:left;cursor:pointer;font-size:12px;line-height:16px}\
+.fccSample:hover{background:light-dark(#ebebeb,#2b2e31)}\
+.fccSample:disabled{cursor:default;opacity:.6}\
 .fccToolbarButton{flex:none;align-self:center;margin:2px 6px;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));border-radius:6px;background:light-dark(#f6f6f6,transparent);color:light-dark(#333,var(--dark-text-color));padding:3px 10px;font-size:12px;line-height:16px;text-decoration:none;cursor:pointer;user-select:none}\
 .fccToolbarButton:hover{background:light-dark(#ebebeb,#2b2e31)}\
 ';
@@ -131,6 +136,9 @@
       compileTimer: 0
     };
     var lineNodes = [];
+    // The sample flowcharts the helper offers: null until it has said, [] when it has none.
+    var samples = null;
+    var samplesAsked = false;
 
     var panel = element('div', 'fccPanel');
     var grip = element('div', 'fccGrip');
@@ -227,6 +235,7 @@
       }
       if (!result) {
         codeBox.appendChild(element('div', 'fccEmpty', 'This page has no shapes yet. Draw a flowchart, or open a .drawio file (File ▸ Open From ▸ Device): its C++ appears here.'));
+        renderSamples();
         return;
       }
       if (!result.ok) {
@@ -245,6 +254,65 @@
       });
       lineNodes.forEach(function (row) { codeBox.appendChild(row); });
       mark();
+    }
+
+    // Under the empty page: the samples of the helper, each a button that opens it.
+    function renderSamples() {
+      if (samples === null) {
+        loadSamples();
+        return;
+      }
+      if (!samples.length || typeof ui.openLocalFile !== 'function') return; // nothing to offer, or no way to open it here
+      var box = element('div', 'fccSamples');
+      box.appendChild(element('div', 'fccSamplesHead', 'Or open a sample:'));
+      samples.forEach(function (entry) {
+        var button = element('button', 'fccSample', entry.title);
+        button.title = 'Open samples/' + entry.name + '.drawio';
+        button.addEventListener('click', function () { openSample(entry, button); });
+        box.appendChild(button);
+      });
+      codeBox.appendChild(box);
+    }
+
+    // Asks the helper once which samples it has. Without an answer the panel offers none.
+    function loadSamples() {
+      if (samplesAsked) return;
+      samplesAsked = true;
+      fetch('fcc/samples/index.json').then(function (response) {
+        return response.ok ? response.json() : [];
+      }).then(function (list) {
+        samples = Array.isArray(list) ? list.filter(function (entry) {
+          return entry && typeof entry.name === 'string' && typeof entry.title === 'string';
+        }) : [];
+      }, function () {
+        samples = [];
+      }).then(function () {
+        if (!state.result && !state.failed) renderCode();
+      });
+    }
+
+    // Fetches a sample and hands it to draw.io, which opens it as a new file that
+    // is not saved anywhere yet (and asks first when the open file has changes).
+    function openSample(entry, button) {
+      button.disabled = true;
+      button.textContent = 'Opening ' + entry.title + '…';
+      fetch('fcc/samples/' + encodeURIComponent(entry.name) + '.drawio').then(function (response) {
+        if (!response.ok) {
+          throw new Error(response.status === 404
+            ? 'The helper has no sample "' + entry.name + '" now.'
+            : 'The helper answered ' + response.status + ' for the sample.');
+        }
+        return response.text();
+      }).then(function (text) {
+        state.problem = '';
+        ui.openLocalFile(text, entry.name + '.drawio', true);
+      }).catch(function (e) {
+        state.problem = e.message;
+        renderStatus();
+      }).then(function () {
+        button.disabled = false;
+        button.textContent = entry.title;
+      });
     }
 
     // Shows [{ severity, where, text, node, line }] as rows of a kind (fccIssue,

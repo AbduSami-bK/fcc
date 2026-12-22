@@ -52,7 +52,10 @@ npm start         # serves it at http://127.0.0.1:8631/ and opens the browser
 ```
 
 Open a `.drawio` file with **File ▸ Open From ▸ Device**, or draw a new
-flowchart. The FCC panel is the column on the right:
+flowchart. On an empty page the panel also offers the flowcharts of
+`samples/`: a click opens one as a new file (draw.io asks first when the open
+file has unsaved changes), so **Save** in draw.io asks where to keep it.
+The FCC panel is the column on the right:
 
 ![The FCC panel in draw.io](docs/panel.png)
 
@@ -87,6 +90,10 @@ which could build those names. A comment or a string may hold any of them.
 After compiling, the helper looks at which files the compiler opened, so an
 include that reached a file by another way than its text shows is not
 compiled either. The command line compiles whatever it is given.
+
+The helper also serves the sample flowcharts, read-only: the list at
+`/fcc/samples/index.json` and each `samples/<name>.drawio` of that list, and
+no other file of `samples/`.
 
 Options of the helper: `--port N` (default 8631), `--save-dir DIR` (default
 `out`). In the address, `?p=` loads draw.io without any plugin, and
