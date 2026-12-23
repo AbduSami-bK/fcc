@@ -110,9 +110,20 @@ function parseArgs(argv) {
 // include is written in quotes. A raw string is taken whole: a "/*" inside one
 // would else look like the start of a comment and hide the lines after it.
 const LITERAL = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`;
-const RAW = String.raw`\b(?:u8|[lu])?R"([^\s()\\]{0,16})\([^]*?\)\1"`;
+// The prefixes of a raw string are u8, u, U and L. One that is not seen leaves
+// the raw string to be read as plain strings, which can then hide the code or
+// the lines after it (LR"x( " )x"; asm(...), found 23 Dec).
+const RAW = String.raw`\b(?:u8|[uUL])?R"([^\s()\\]{0,16})\([^]*?\)\1"`;
+// A number as the preprocessor reads one (a pp-number). Its ' is a digit
+// separator (1'000), not the start of a character literal: read as one, the
+// text from 1'0 to the next ' would pass for a literal and hide the code in it
+// (1'0; asm(...); 2'0, found 23 Dec). Not inside a name: u8'x' is a literal.
+const NUMBER = String.raw`(?<![\w$])\.?\d(?:[eEpP][-+]|'\w|[\w.])*`;
 const withoutComments = (code) => code
-  .replace(new RegExp(`(?:${RAW}|${LITERAL})|/\\*[^]*?\\*/|//[^\\n]*`, 'g'), (all) => (all[0] === '/' ? ' ' : all));
+  .replace(new RegExp(`(?:${RAW}|${NUMBER}|${LITERAL})|/\\*[^]*?\\*/|//[^\\n]*`, 'g'), (all) => (all[0] === '/' ? ' ' : all));
+// Strings and character literals as "", and the numbers as they are.
+const withoutLiterals = (text) => text
+  .replace(new RegExp(`${NUMBER}|${LITERAL}`, 'g'), (all) => (all[0] === '"' || all[0] === "'" ? '""' : all));
 
 // The code as a compiler reads a directive: spliced lines joined. Trigraphs
 // (C++17 has none; older compilers still take them) are a second view: a "??/"
@@ -152,7 +163,7 @@ function refusals(code) {
   const plain = read(code);
   for (const text of new Set([plain, read(untrigraph(code))])) {
     // Names count outside every string as well: "asm" in a message is not code.
-    const names = text.replace(new RegExp(LITERAL, 'g'), '""');
+    const names = withoutLiterals(text);
     for (const found of names.matchAll(NOT_DIRECTIVES)) {
       refused.push(found[0].startsWith('__has_') ? `${found[0]}, which looks for a file` : `${found[0]}, ${WHY[found[0].startsWith('__asm') ? 'asm' : found[0]]}`);
     }

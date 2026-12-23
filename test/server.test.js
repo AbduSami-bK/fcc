@@ -194,7 +194,14 @@ test('compile refuses code that would make g++ open a file, and bad requests', a
     ['#define A a##sm\nA(".incbin \\"/etc/passwd\\"");\nint main() {}', '##'],
     // The digraph of ## pastes the same (found by the architect, 20 Dec).
     ['#define P _%:%:Pragma\nP("GCC dependency \\"/etc/passwd\\"")\nint main() {}', '%:%:'],
-    ['#define A a%:%:sm\nA(".incbin \\"/etc/passwd\\"");\nint main() {}', '%:%:']
+    ['#define A a%:%:sm\nA(".incbin \\"/etc/passwd\\"");\nint main() {}', '%:%:'],
+    // Found 23 Dec: a digit separator read as the start of a character literal
+    // hid the code up to the next ', and a raw string with the prefix L or U
+    // was read as plain strings. g++ takes all four (checked on GCC 13).
+    ['int a = 1\'0; asm(".incbin \\"/etc/passwd\\""); int b = 2\'0;\nint main() { return a + b; }', 'asm'],
+    ['int a = 1\'0, c = \'/*\';\n#if __has_include("/etc/passwd")\n#endif\nint d = 0; /* */\nint main() {}', '__has_include'],
+    ['auto s = LR"x( " )x"; asm(".incbin \\"/etc/passwd\\"");\nint main() {}', 'asm'],
+    ['auto s = UR"x( " /* )x";\n#pragma GCC dependency "/etc/passwd"\n/* */ int main() {}', '#pragma']
   ]) {
     const answer = await f.post('/compile', { code });
     assert.equal(answer.status, 400, code);
@@ -213,7 +220,10 @@ test('what is refused as code is not refused in a string or a comment', { skip: 
     '/* #include "/etc/passwd" */',
     '#include <iostream>',
     'int main() { std::cout << "asm _Pragma __has_include ## a##b\\n"; }',
-    'const char* raw = R"x(asm(".incbin \\"/etc/x\\"") ##)x";'
+    'const char* raw = R"x(asm(".incbin \\"/etc/x\\"") ##)x";',
+    // Digit separators, a u8 character literal and the other raw prefixes are code as usual.
+    'int big = 1\'000\'000; double d = 0x1\'Fp+3, e = .5e-1\'0; char c = u8\'x\';',
+    'auto wide = LR"x(asm ## _Pragma " )x"; auto wider = UR"(asm)";'
   ].join('\n');
   assert.equal(refusal(code), null);
   const answer = JSON.parse((await f.post('/compile', { code })).text);
