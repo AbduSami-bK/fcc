@@ -171,3 +171,24 @@ quota ran out before it committed; I added `%:%:`, the digraph of `##`,
 which still built `_Pragma` and `asm` (checked: both reached g++), with two
 tests, and the README and HANDOFF lines. 110/110 tests, 10/10 samples.
 Merged to `main` as 88f4cb3 with the three branches below it.
+
+## 2026-12-23: the Codex findings rechecked, and two more gaps (Claude)
+
+The three Codex findings of PRs #1–#3 (spliced `#include`, `asm(".incbin")`,
+a failed build without a parsed message shown as success) are fixed on `main`
+(004ac19, 06e1987) and on `duet/samples`, `duet/functions` and
+`duet/run-button`. PR #4 had no Codex findings.
+
+Two more ways past `refusals()`, both checked against g++ 13 on `main`:
+
+- **A digit separator.** In `int a = 1'0; asm(".incbin \"/etc/x\""); int b = 2'0;`
+  the text from `'0` to `2'` was read as a character literal, so `asm` was
+  not seen. The same can hide a `/*`, and with it whole lines of directives.
+- **A raw string with the prefix `L` or `U`.** `RAW` took `u8`, `l` and `u`,
+  so `LR"x( " )x"` was read as plain strings that hid the rest of the line,
+  or a comment start and the lines after it.
+
+On `main` this leaks whether a file exists; on `duet/run-button` the program
+embeds the file and `/run` prints it. Fixed on `duet/review-fixes`: numbers
+are read as the preprocessor reads them (pp-numbers), and the raw prefixes are
+`u8`, `u`, `U` and `L`. Four refusal tests and one for code that stays allowed.
