@@ -12,7 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { buildDrawio } = require('./drawio');
+const { buildDrawio, buildDrawioPages } = require('./drawio');
 const fcc = require('../src/fcc');
 
 const OUT = path.join(__dirname, '..', 'samples');
@@ -168,17 +168,73 @@ const SAMPLES = [
       ['quit', 'hello', 'No'], ['hello', 'show'],
       ['quit', 'end', 'Yes']
     ]
+  },
+  {
+    id: 'functions',
+    title: 'Functions: a page per function, called from a predefined process',
+    pages: [
+      {
+        name: 'main',
+        nodes: [
+          ['start', 'start', 'Start', 0, 0],
+          ['ask', 'io', 'input n', 0, 1],
+          ['call', 'call', 'int f = factorial(n)', 0, 2],
+          ['show', 'io', 'print n, "! = ", f', 0, 3],
+          ['draw', 'call', 'stars(n)', 0, 4],
+          ['end', 'end', 'End', 0, 5]
+        ],
+        edges: [['start', 'ask'], ['ask', 'call'], ['call', 'show'], ['show', 'draw'], ['draw', 'end']]
+      },
+      {
+        name: 'factorial',
+        nodes: [
+          ['start', 'start', 'int factorial(int n)', 0, 0],
+          ['result', 'process', 'int result = 1', 0, 1],
+          ['init', 'process', 'int i = 1', 0, 2],
+          ['check', 'decision', 'i <= n', 0, 3],
+          ['times', 'process', 'result *= i', 0, 4],
+          ['step', 'process', 'i++', 0, 5],
+          ['end', 'end', 'return result', 1, 3]
+        ],
+        edges: [['start', 'result'], ['result', 'init'], ['init', 'check'], ['check', 'times', 'Yes'], ['times', 'step'], ['step', 'check'],
+          ['check', 'end', 'No']]
+      },
+      {
+        name: 'stars',
+        nodes: [
+          ['start', 'start', 'void stars(int count)', 0, 0],
+          ['init', 'process', 'int i = 0', 0, 1],
+          ['check', 'decision', 'i < count', 0, 2],
+          ['star', 'process', 'std::cout << "*"', 0, 3],
+          ['step', 'process', 'i++', 0, 4],
+          ['line', 'process', "std::cout << '\\n'", 1, 2],
+          ['end', 'end', 'End', 1, 3]
+        ],
+        edges: [['start', 'init'], ['init', 'check'], ['check', 'star', 'Yes'], ['star', 'step'], ['step', 'check'],
+          ['check', 'line', 'No'], ['line', 'end']]
+      }
+    ]
   }
 ];
 
 function sampleSpec(sample) {
+  return pageSpec(`fcc-${sample.id}`, sample.id, sample.title, sample);
+}
+
+function pageSpec(id, name, title, page) {
   return {
-    id: `fcc-${sample.id}`,
-    name: sample.id,
-    title: sample.title,
-    nodes: sample.nodes.map(([id, kind, text, col, row]) => ({ id, kind, text, x: 40 + col * 220, y: 40 + row * 120 })),
-    edges: sample.edges.map(([from, to, label]) => ({ from, to, label }))
+    id,
+    name,
+    title,
+    nodes: page.nodes.map(([node, kind, text, col, row]) => ({ id: node, kind, text, x: 40 + col * 220, y: 40 + row * 120 })),
+    edges: page.edges.map(([from, to, label]) => ({ from, to, label }))
   };
+}
+
+// The file of a sample: one page, or a page for main and one per function (docs/FUNCTIONS.md).
+function sampleXml(sample) {
+  if (!sample.pages) return buildDrawio(sampleSpec(sample));
+  return buildDrawioPages(sample.pages.map((page, i) => pageSpec(`fcc-${sample.id}-${page.name}`, page.name, i === 0 ? sample.title : undefined, page)));
 }
 
 function main() {
@@ -186,7 +242,7 @@ function main() {
   let failed = 0;
   fs.mkdirSync(OUT, { recursive: true });
   for (const sample of SAMPLES) {
-    const xml = buildDrawio(sampleSpec(sample));
+    const xml = sampleXml(sample);
     const file = path.join(OUT, `${sample.id}.drawio`);
     fs.writeFileSync(file, xml);
     const result = fcc.generate(xml, { name: sample.id });
@@ -203,4 +259,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { SAMPLES, sampleSpec };
+module.exports = { SAMPLES, sampleSpec, sampleXml };

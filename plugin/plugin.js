@@ -133,7 +133,8 @@
       sequence: 0, // an answer that is older than the code is dropped
       highlight: 0, // the line of the code that is marked
       timer: 0,
-      compileTimer: 0
+      compileTimer: 0,
+      mainPage: null // the key of the page that was main last, for when a function page is open
     };
     var lineNodes = [];
     // The sample flowcharts the helper offers: null until it has said, [] when it has none.
@@ -197,22 +198,53 @@
 
     // ---- what is shown -------------------------------------------------------------------
 
-    function shapeTitle(id) {
-      var node = id && state.result ? state.result.graph.nodes.get(id) : null;
+    // A shape is an id on a page: in a program of several pages (docs/FUNCTIONS.md)
+    // the lines and messages carry the page as well; without one it is the open page.
+    function graphOf(page) {
+      var result = state.result;
+      if (!result) return null;
+      return page !== undefined && page !== null && result.graphs ? result.graphs.get(page) || null : result.graph;
+    }
+
+    function shapeTitle(id, page) {
+      var shapes = id ? graphOf(page) : null;
+      var node = shapes ? shapes.nodes.get(id) : null;
       return node ? node.title : '';
+    }
+
+    // The name of a page of the program, for messages; '' for the open page or none.
+    function pageName(page) {
+      var target = ui.pages && page !== undefined && page !== null
+        ? ui.pages.find(function (candidate) { return candidate.getId && candidate.getId() === page; }) : null;
+      return target && target.getName ? target.getName() : '';
+    }
+
+    function pageNote(page) {
+      return page !== undefined && page !== null && page !== currentPageId() && pageName(page) ? ' on the page "' + pageName(page) + '"' : '';
+    }
+
+    function currentPageId() {
+      var page = ui.currentPage;
+      return page && page.getId ? page.getId() : null;
     }
 
     // Marks a line of the code and selects the shape it comes from.
     function pick(line) {
       var entry = state.result && state.result.ok ? state.result.lines[line - 1] : null;
       if (!entry) return;
-      selectShape(entry.node); // first: selecting a shape marks its first line
+      selectShape(entry.node, entry.page); // first: selecting a shape marks its first line
       state.highlight = line;
       mark();
       if (lineNodes[line - 1]) lineNodes[line - 1].scrollIntoView({ block: 'center' });
     }
 
-    function selectShape(id) {
+    // Selects a shape, on its page: another page is opened first.
+    function selectShape(id, page) {
+      if (page !== undefined && page !== null && page !== currentPageId() && ui.pages && ui.selectPage) {
+        var target = ui.pages.find(function (candidate) { return candidate.getId && candidate.getId() === page; });
+        if (!target) return;
+        ui.selectPage(target);
+      }
       var cell = id ? graph.model.getCell(id) : null;
       if (!cell) return;
       graph.scrollCellToVisible(cell, true);
@@ -243,11 +275,11 @@
         return;
       }
       lineNodes = result.lines.map(function (line, index) {
-        var title = shapeTitle(line.node);
+        var title = shapeTitle(line.node, line.page);
         var row = element('div', title ? 'fccLine fccFromShape' : 'fccLine', line.text === '' ? ' ' : line.text);
         row.dataset.line = String(index + 1);
         if (title) {
-          row.title = 'From the shape "' + title + '". Click to select it.';
+          row.title = 'From the shape "' + title + '"' + pageNote(line.page) + '. Click to select it.';
           row.addEventListener('click', function () { pick(index + 1); });
         }
         return row;
@@ -321,13 +353,13 @@
       box.textContent = '';
       box.style.display = list.length ? '' : 'none';
       list.forEach(function (item) {
-        var title = shapeTitle(item.node);
+        var title = shapeTitle(item.node, item.page);
         var row = element('div', title ? kind + ' fccFromShape' : kind);
         row.append(element('span', 'fccSeverity fcc-' + item.severity, item.severity), element('span', 'fccWhere', item.where || ''));
-        row.append(element('span', 'fccText', item.text + (title ? ' [shape "' + title + '"]' : '')));
+        row.append(element('span', 'fccText', item.text + (title ? ' [' + (pageNote(item.page) ? 'page "' + pageName(item.page) + '", ' : '') + 'shape "' + title + '"]' : '')));
         if (title) {
           row.title = 'Click to select the shape';
-          row.addEventListener('click', function () { if (item.line) pick(item.line); else selectShape(item.node); });
+          row.addEventListener('click', function () { if (item.line) pick(item.line); else selectShape(item.node, item.page); });
         }
         box.appendChild(row);
       });
@@ -337,7 +369,7 @@
       var result = state.result;
       renderList(issues, state.failed
         ? [{ severity: 'error', text: state.failed }]
-        : (result ? result.diagnostics.map(function (d) { return { severity: d.severity, text: d.message, node: d.node }; }) : []), 'fccIssue');
+        : (result ? result.diagnostics.map(function (d) { return { severity: d.severity, text: d.message, node: d.node, page: d.page }; }) : []), 'fccIssue');
     }
 
     function renderStatus() {
@@ -358,7 +390,9 @@
         bad = true;
       } else {
         var notes = result.diagnostics.length;
-        text = count(result.lines.length, 'line') + ' of C++' + (notes ? ', with ' + count(notes, 'note') + ' about the diagram below the code.' : '. The diagram has no problems.');
+        var functions = result.functions && result.functions.length
+          ? ' (main and ' + count(result.functions.length, 'function') + ': ' + result.functions.map(function (f) { return f.name; }).join(', ') + ')' : '';
+        text = count(result.lines.length, 'line') + ' of C++' + functions + (notes ? ', with ' + count(notes, 'note') + ' about the diagram below the code.' : '. The diagram has no problems.');
         if (state.saved) text += ' Saved to ' + state.saved + '.';
       }
       status.textContent = text;
@@ -396,6 +430,7 @@
             where: message.line > 0 ? message.line + ':' + message.column : '',
             text: message.text,
             node: entry ? entry.node : null,
+            page: entry ? entry.page : null,
             line: entry && entry.node ? message.line : 0
           };
         });
@@ -432,6 +467,26 @@
       return count;
     }
 
+    // The open page as it is now, uncompressed: the text of a <mxGraphModel> element.
+    function currentPageXml() {
+      var model = ui.editor.getGraphXml(true);
+      return typeof model === 'string' ? model : mxUtils.getXml(model, '\n');
+    }
+
+    // Every page of the file, [{ key, name, xml }], or null for a file of one page. The
+    // open page comes from the live model; another from its root, encoded as draw.io
+    // does it (getPageXmlForDiff), or from its stored <diagram> node when it has no root.
+    function editorPages() {
+      if (!ui.pages || ui.pages.length < 2) return null;
+      return ui.pages.map(function (page) {
+        var xml = '';
+        if (page === ui.currentPage) xml = currentPageXml();
+        else if (page.root) xml = mxUtils.getXml(new mxCodec(mxUtils.createXmlDocument()).encode(new mxGraphModel(page.root)), '\n');
+        else if (page.node) xml = mxUtils.getXml(page.node, '\n');
+        return { key: page.getId(), name: page.getName ? page.getName() : '', xml: xml };
+      });
+    }
+
     function regenerate() {
       clearTimeout(state.timer);
       state.timer = 0;
@@ -442,10 +497,14 @@
         if (shapeCount() === 0) {
           state.result = null;
         } else {
-          // The page as it is now, uncompressed: a <mxGraphModel> element.
-          var model = ui.editor.getGraphXml(true);
-          state.result = FCC.generate(typeof model === 'string' ? model : mxUtils.getXml(model, '\n'),
-            { name: page && page.getName ? page.getName() : '' });
+          var pages = editorPages();
+          if (pages) {
+            // Several pages: one program when some of them are functions (docs/FUNCTIONS.md).
+            state.result = FCC.generatePages(pages, { main: currentPageId(), fallback: state.mainPage });
+            if (state.result.main !== undefined && state.result.main !== null) state.mainPage = state.result.main;
+          } else {
+            state.result = FCC.generate(currentPageXml(), { name: page && page.getName ? page.getName() : '' });
+          }
         }
       } catch (e) {
         state.failed = 'FCC could not read the page: ' + e.message;
@@ -530,7 +589,10 @@
       var result = state.result;
       var cells = graph.getSelectionCells();
       if (settings.hidden || !result || !result.ok || cells.length !== 1) return;
-      var index = result.lines.findIndex(function (line) { return line.node === cells[0].id; });
+      var open = currentPageId();
+      var index = result.lines.findIndex(function (line) {
+        return line.node === cells[0].id && !line.declaration && (line.page === undefined || line.page === null || line.page === open);
+      });
       if (index < 0) return;
       state.highlight = index + 1;
       mark();
@@ -620,7 +682,7 @@
       if (!state.timer) state.timer = setTimeout(regenerate, 250);
     });
     graph.selectionModel.addListener(mxEvent.CHANGE, followSelection);
-    ['pageSelected', 'pageRenamed', 'fileLoaded', 'fileCreated'].forEach(function (name) {
+    ['pageSelected', 'pageRenamed', 'pageMoved', 'fileLoaded', 'fileCreated'].forEach(function (name) {
       ui.addListener(name, regenerate);
     });
 

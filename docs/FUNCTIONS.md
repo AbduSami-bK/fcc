@@ -204,3 +204,21 @@ No change: it compiles one file, and the program is still one file.
 - Global variables: a variable lives in its page. Data goes through
   parameters and return values.
 - Calling a function drawn in another `.drawio` file.
+
+## Changes while building
+
+- **The last main page.** The panel passes the open page as `main` and the
+  page that was main last as `fallback`, so `generateProgram` takes
+  `options = { main, fallback, name }`. With two main pages, opening a
+  function page keeps the program that was on screen.
+- **Declarations point at their Start shape** (a click on one selects it)
+  and carry `declaration: true`, so that a selected Start shape marks the
+  first line of its definition, not its declaration.
+- **`return <value>` in main** gives that value (`return 1;`), and then no
+  `return 0;` is added after it. Before, the text of an End shape in main
+  was not read; a diagram whose End shape said `return 5` now returns 5.
+- **A parameter without a name** (`int f(int)`) is taken, as C++ takes it.
+  A default argument must be a simple value: `int n = g(1)` has
+  parentheses, so the Start shape does not read as a signature.
+- **The sample's last line** is a process box `std::cout << '\n'` rather
+  than `print ""`, which would print an empty string first.

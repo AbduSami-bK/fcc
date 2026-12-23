@@ -60,30 +60,60 @@ three; merging `duet/samples` alone brings only the samples.
   without an answer (no helper, an error, not a list) it offers nothing and
   says what it said before.
 
+### duet/functions
+
+The design is `docs/FUNCTIONS.md`, committed before any code (a8bc4c5);
+what changed while building is at its end. In short:
+
+- **A page whose Start shape holds a signature is a function**; the page
+  whose Start shape says Start is main; a predefined-process shape holds
+  the call. Declarations first, then main, then the functions in page
+  order.
+- **A file without function pages is generated exactly as before**, the
+  chosen page alone: every sample and every earlier test is unchanged
+  (`npm run samples` rewrites the ten old samples byte for byte).
+- **A shape is a page and an id.** Shape ids are unique within a page only,
+  so lines and diagnostics carry `page` in a program, and `graphs` maps a
+  page to its graph. The command line says `[page "add", shape "…"]`.
+- **The panel reads every page**: the open one from the live model, the
+  others from `page.root` as draw.io's `getPageXmlForDiff` encodes it, or
+  from the stored `<diagram>` node. A click on a line or a message of
+  another page opens that page (`ui.selectPage`) and selects the shape.
+- **Call shapes are only checked when there are function pages**, so an
+  older diagram that used the shape for plain code gets no new warning.
+
 ## Progress log
 
 | Time (PKT) | What |
 |---|---|
 | Wed 23 Dec 04:50 | Read README, HANDOFF and REVIEW. Baseline on `main` (48fcd65): `npm test` 109 of 110 (one skipped: draw.io not downloaded), `npm run check` 10 of 10. `npm run setup` downloaded draw.io 32.8.0; with it, 110 of 110. |
-| Wed 23 Dec 04:55 | `duet/samples`: the route in `helper/server.js`, the list in the empty panel, 6 tests (3 of the server, 3 of the panel). `npm test` 116 of 116, `npm run check` 10 of 10. |
+| Wed 23 Dec 04:55 | `duet/samples`: the route in `helper/server.js`, the list in the empty panel, 6 tests (3 of the server, 3 of the panel). `npm test` 116 of 116, `npm run check` 10 of 10. Pushed. |
+| Wed 23 Dec 04:58 | `duet/functions`, from `duet/samples`: `docs/FUNCTIONS.md`, committed first. |
+| Wed 23 Dec 05:05 | `duet/functions`: signatures, return values and calls in `src/labels.js`; `generateProgram` in `src/generate.js`; several pages in `src/fcc.js`, the command line and the panel; `samples/functions.drawio` (main, factorial, stars). 19 new tests (15 in `test/functions.test.js`, 4 of the panel). `npm test` 135 of 135, `npm run check` 11 of 11. |
 
 ## What was not checked
 
 - **The look in a real browser.** This session has no browser that can open
-  a page on the loopback address, so the new parts of the panel were run
+  a page on the loopback address, so the new parts of the panel (the
+  samples, and the program of several pages) were run
   against the stand-in browser of `test/plugin.test.js` only, and the calls
   into draw.io were checked against its source (`vendor/js/diagramly/`).
   Whoever checks it: `npm start`, open the address, and look at an empty
   page in light and dark mode; click a sample with and without unsaved
-  changes in the open file.
+  changes in the open file. Open `samples/functions.drawio`: the panel must
+  show `samples/functions.expected.cpp` (with "main" in its first line) on
+  every page, and a click on a line of `factorial` must open that page.
+- **A page that draw.io has not decoded yet** (no `page.root`) is read from
+  its stored node; `FCC.generatePages` is tested with such a `<diagram>`
+  text, compressed and not, but no panel test has a page without a root.
 
 ## Resume steps
 
 ```sh
 git fetch origin
 git checkout duet/samples        # or the latest duet/* branch
-npm test && npm run check        # 116 tests, 10 samples on duet/samples
+npm test && npm run check        # duet/samples: 116 tests, 10 samples
+                                 # duet/functions: 135 tests, 11 samples
 ```
 
-Next on the list: `duet/functions` (design first, in `docs/FUNCTIONS.md`),
-then `duet/run-button`.
+Next on the list: `duet/run-button`.
