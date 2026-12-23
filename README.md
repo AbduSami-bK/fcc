@@ -40,6 +40,8 @@ int main() {
 | Tested with draw.io desktop 32.8 (Flatpak): it opens and renders the files, and its re-saved files give the same C++ | done |
 | draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: 24 tests against a stand-in browser, and checked in a browser with draw.io 32.8.0 |
 | Local helper (`helper/`): serves draw.io with the plugin, and compiles with g++ for it | done |
+| Run button: the helper runs the program in a sandbox (`helper/sandbox.js`, [docs/RUN.md](docs/RUN.md)) | done: a test for every limit, on Linux x64 |
+| Sub-programs: a page per function ([docs/FUNCTIONS.md](docs/FUNCTIONS.md)) | done |
 
 ## Draw in draw.io, with the panel
 
@@ -67,7 +69,10 @@ The FCC panel is the column on the right:
   code. A click on a message selects the shape of that line and marks it:
 
   ![A compiler message, the shape it comes from selected, the line marked](docs/panel-error.png)
-- **Compile** runs the compiler now. **Copy** copies the code. **Save**
+- **Compile** runs the compiler now. **Run** compiles the program and runs
+  it once, with what is in the **input** box under the compiler panel; the
+  **output** box shows what it wrote and how it ended. It runs in a sandbox
+  (below), and only when Run is clicked. **Copy** copies the code. **Save**
   writes it as a `.cpp` file.
 - **Compile on change** (on): the code is compiled after every change.
   **Autosave the .cpp** (off): the code is also written to a file after
@@ -75,9 +80,15 @@ The FCC panel is the column on the right:
 - **Hide** closes the panel. **Extras ▸ FCC panel**, or the **FCC** button at
   the right of the toolbar, brings it back.
 
-The helper compiles; it never runs the program (the command line's `--run`
-does). It listens on `127.0.0.1` only, and it compiles or saves for the
-draw.io it serves only, so another web page cannot use it.
+The helper compiles, and it runs a program only for the Run button, in a
+sandbox: bubblewrap with namespaces of its own (no network, no other
+process, none of your files), a seccomp filter (one process, no sockets),
+and limits of 5 s, 2 s of CPU, 256 MiB of memory and 64 KiB of output.
+Where it cannot make that sandbox (not Linux, no `bwrap` or `prlimit`, no
+user namespaces) it runs nothing and says why. The details and their tests
+are in [docs/RUN.md](docs/RUN.md). It listens on `127.0.0.1` only, and it
+compiles, runs or saves for the draw.io it serves only, so another web
+page cannot use it.
 
 The helper takes the code as one file. An `#include` names a header, not a
 path (`<iostream>` or `<bits/stdc++.h>`, not `/etc/passwd` or `../x`), and it
@@ -104,6 +115,8 @@ Options of the helper: `--port N` (default 8631), `--save-dir DIR` (default
 - Node.js 18 or newer. There are no npm dependencies.
 - g++ with C++17 support, for `--compile`, `--run`, `npm run check` and the
   compiler panel of the plugin.
+- For the Run button of the panel: Linux, with bubblewrap (`bwrap`, the
+  package `bubblewrap`) and `prlimit` (util-linux).
 - draw.io, desktop or web, to draw the flowcharts. The plugin needs the draw.io
   web app, which `npm run setup` downloads once (internet, 52 MB).
 

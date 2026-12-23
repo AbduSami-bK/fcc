@@ -404,3 +404,97 @@ test('a link among the samples is not served', async (t) => {
   assert.deepEqual(JSON.parse((await f.get('/fcc/samples/index.json')).text), []);
   assert.equal((await f.get('/fcc/samples/link.drawio')).status, 404);
 });
+
+// ---- POST /run (docs/RUN.md) ----
+
+const sandbox = require('../helper/sandbox');
+const runReady = process.platform === 'linux' && hasGxx ? sandbox.available({ fresh: true }) : { ok: false, reason: 'no Linux or no g++' };
+const needsSandbox = runReady.ok ? false : `no sandbox here: ${runReady.reason}`;
+// A stand-in sandbox that records what it was asked to run.
+const fakeSandbox = (answer) => {
+  const fake = { runs: [], available: () => ({ ok: true }), run: (program, input) => { fake.runs.push({ program, input }); return Promise.resolve(answer || { stdout: 'ran\n', stderr: '', status: 0, signal: null }); } };
+  return fake;
+};
+const HELLO = '#include <iostream>\nint main() { std::string name; std::cin >> name; std::cout << "Hello, " << name << "\\n"; return 0; }\n';
+
+test('run answers the draw.io this helper serves only, and only to POST', async (t) => {
+  const fake = fakeSandbox();
+  const f = await fixture(t, APP, { sandbox: fake });
+  const body = { code: HELLO, input: 'Sam' };
+  assert.deepEqual([(await f.post('/run', body, { Origin: '' })).status, (await f.post('/run', body, { Origin: 'https://evil.example' })).status,
+    (await raw(f.port, 'POST', '/run', { Origin: 'http://evil.example:8631', Host: 'evil.example:8631' }, JSON.stringify(body))).status], [403, 403, 403]);
+  assert.equal((await f.get('/run')).status, 405);
+  assert.deepEqual(fake.runs, [], 'nothing ran');
+});
+
+test('run refuses what compile refuses, bad requests and a long input, before anything runs', async (t) => {
+  const fake = fakeSandbox();
+  const f = await fixture(t, APP, { sandbox: fake });
+  const refused = await f.post('/run', { code: '#include "/etc/passwd"\nint main() {}' });
+  assert.equal(refused.status, 400);
+  assert.match(JSON.parse(refused.text).error, /Refused: #include "\/etc\/passwd"/);
+  assert.equal((await f.post('/run', { code: 'asm(".incbin \\"/etc/passwd\\"");' })).status, 400);
+  assert.equal((await f.post('/run', { code: 1 })).status, 400);
+  assert.equal((await f.post('/run', { code: HELLO, input: 7 })).status, 400);
+  assert.equal((await f.post('/run', 'not json')).status, 400);
+  const long = await f.post('/run', { code: HELLO, input: 'x'.repeat(sandbox.LIMITS.inputBytes + 1) });
+  assert.equal(long.status, 413);
+  assert.deepEqual(fake.runs, []);
+});
+
+test('without a sandbox nothing is compiled or run, and the answer says why', async (t) => {
+  let ran = false;
+  const none = { available: () => ({ ok: false, reason: 'bubblewrap (bwrap) is not installed' }), run: () => { ran = true; } };
+  const f = await fixture(t, APP, { sandbox: none });
+  const answer = await f.post('/run', { code: HELLO, input: 'Sam' });
+  assert.equal(answer.status, 503);
+  assert.equal(JSON.parse(answer.text).error,
+    'The helper runs a program only in a sandbox, and it cannot make one here: bubblewrap (bwrap) is not installed. Nothing was run.');
+  assert.equal(ran, false);
+});
+
+test('one program runs at a time', { skip: needsGxx }, async (t) => {
+  let finish;
+  const slow = { runs: 0, available: () => ({ ok: true }), run: () => { slow.runs++; return new Promise((resolve) => { finish = () => resolve({ stdout: '', stderr: '', status: 0 }); }); } };
+  const f = await fixture(t, APP, { sandbox: slow });
+  const first = f.post('/run', { code: HELLO });
+  while (!finish) await new Promise((resolve) => setTimeout(resolve, 20));
+  const second = await f.post('/run', { code: HELLO });
+  assert.equal(second.status, 429);
+  assert.match(JSON.parse(second.text).error, /A program is running already/);
+  finish();
+  assert.equal((await first).status, 200);
+  finish = null;
+  const third = f.post('/run', { code: HELLO });
+  while (!finish) await new Promise((resolve) => setTimeout(resolve, 20));
+  finish();
+  assert.equal((await third).status, 200, 'the next one runs once the first has ended');
+  assert.equal(slow.runs, 2);
+});
+
+test('code that does not compile is not run; the messages are those of compile', { skip: needsGxx }, async (t) => {
+  const fake = fakeSandbox();
+  const f = await fixture(t, APP, { sandbox: fake });
+  const answer = JSON.parse((await f.post('/run', { code: 'int main() { return x; }\n' })).text);
+  assert.equal(answer.compiled, false);
+  assert.equal(answer.run, undefined);
+  assert.match(answer.messages[0].text, /.x. was not declared/);
+  assert.equal(answer.messages[0].line, 1);
+  assert.deepEqual(fake.runs, []);
+});
+
+test('run: the flowchart program, in the real sandbox, with its input and the limits', { skip: needsSandbox }, async (t) => {
+  const f = await fixture(t, APP);
+  const builds = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('fcc-run-')).length;
+  const before = builds();
+  const code = require('../src/fcc').generate(fs.readFileSync(path.join(ROOT, 'samples', 'functions.drawio'), 'utf8')).code;
+  const answer = JSON.parse((await f.post('/run', { code, input: '5\n' })).text);
+  assert.equal(answer.compiled, true);
+  assert.equal(answer.run.stdout, '5! = 120\n*****\n');
+  assert.equal(answer.run.status, 0);
+  assert.deepEqual(answer.limits, { wallMs: 5000, cpuSeconds: 2, memoryBytes: 256 * 1024 * 1024, outputBytes: 64 * 1024 });
+  assert.equal(builds(), before, 'nothing of the build is left behind');
+  const flood = JSON.parse((await f.post('/run', { code: '#include <iostream>\nint main() { for (;;) std::cout << "y\\n"; }\n' })).text);
+  assert.equal(flood.run.truncated, true);
+  assert.equal(flood.run.stdout.length, 64 * 1024);
+});

@@ -82,6 +82,29 @@ what changed while building is at its end. In short:
 - **Call shapes are only checked when there are function pages**, so an
   older diagram that used the shape for plain code gets no new warning.
 
+### duet/run-button
+
+The whole design, with the test of each limit, is `docs/RUN.md`. In short:
+
+- **Run on a click only.** `POST /run { code, input }` behind the same
+  `Origin`/`Host` check as `/compile` and `/save`, the same two-layer check
+  of the code, one program at a time. The panel sends it from the Run
+  button and from nowhere else; a test changes the code, toggles
+  everything and compiles, and sees no run.
+- **bubblewrap, prlimit and a seccomp filter written by the helper**, no
+  npm dependency: namespaces of its own (no network, no other process, a
+  read-only `/usr` and nothing of the user), fork/clone/socket and the
+  administrative calls refused, 5 s wall, 2 s CPU, 256 MiB, 64 KiB of
+  output, 1 MiB files and `/tmp`, 32 open files.
+- **No isolation, no run.** The helper tries the whole sandbox once
+  (around `/usr/bin/true`) and answers 503 with the reason when it fails;
+  nothing is compiled then.
+- **Why bubblewrap**: it is what Flatpak runs on, so it is on most Linux
+  desktops or one package away, it makes the namespaces without root, and
+  it takes a seccomp filter as a file descriptor, which lets the helper
+  write the filter in a few lines of JavaScript instead of a C helper or
+  an npm package.
+
 ## Progress log
 
 | Time (PKT) | What |
@@ -91,11 +114,14 @@ what changed while building is at its end. In short:
 | Wed 23 Dec 04:58 | `duet/functions`, from `duet/samples`: `docs/FUNCTIONS.md`, committed first. |
 | Wed 23 Dec 05:05 | `duet/functions`: signatures, return values and calls in `src/labels.js`; `generateProgram` in `src/generate.js`; several pages in `src/fcc.js`, the command line and the panel; `samples/functions.drawio` (main, factorial, stars). 19 new tests (15 in `test/functions.test.js`, 4 of the panel). `npm test` 135 of 135, `npm run check` 11 of 11. |
 
+| Wed 23 Dec 05:13 | `duet/run-button`, from `duet/functions`: `helper/sandbox.js`, `POST /run`, the Run button with input and output boxes, `docs/RUN.md`. 24 new tests: 13 of the sandbox (every limit, in the real sandbox), 6 of the route, 5 of the panel. `npm test` 159 of 159 as root and as an ordinary user, `npm run check` 11 of 11. This session installed `bubblewrap` (0.9.0) to test it. |
+
 ## What was not checked
 
 - **The look in a real browser.** This session has no browser that can open
   a page on the loopback address, so the new parts of the panel (the
-  samples, and the program of several pages) were run
+  samples, the program of several pages, and the Run button with its
+  boxes) were run
   against the stand-in browser of `test/plugin.test.js` only, and the calls
   into draw.io were checked against its source (`vendor/js/diagramly/`).
   Whoever checks it: `npm start`, open the address, and look at an empty
@@ -114,6 +140,14 @@ git fetch origin
 git checkout duet/samples        # or the latest duet/* branch
 npm test && npm run check        # duet/samples: 116 tests, 10 samples
                                  # duet/functions: 135 tests, 11 samples
+                                 # duet/run-button: 159 tests, 11 samples
 ```
 
-Next on the list: `duet/run-button`.
+The sandbox tests need Linux, g++, `bwrap` and `prlimit`; without them
+they are skipped and say why. To check the Run button by hand: `npm
+start`, open `samples/functions.drawio`, type `5` in the input box, Run:
+`5! = 120` and five stars. Then a process box with `while (true) {}`:
+"Stopped: it used 2 s of processor time".
+
+All three fcc branches are done. Open: the look in a browser (above),
+and the arm64 seccomp table, which was not run.

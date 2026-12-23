@@ -242,5 +242,5 @@ test('--compile names the page of a g++ message, and --run runs the program of a
   fs.writeFileSync(broken, buildDrawioPages([MAIN, line('add', 'int add(int x, int y)', [['process', 'int sum = x + z']], 'return sum')]));
   const failed = cli([broken, '--compile', '-q']);
   assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /error: 'z' was not declared in this scope.* \[page "add", shape "int sum = x \+ z"\]/);
+  assert.match(failed.stderr, /error: .z. was not declared in this scope.* \[page "add", shape "int sum = x \+ z"\]/);
 });

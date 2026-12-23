@@ -749,3 +749,98 @@ test('a problem on another page names it, and a click opens it', async (t) => {
   assert.equal(h.ui.currentPage.getName(), 'stars');
   assert.deepEqual(h.ui.editor.graph.getSelectionCells().map((cell) => cell.id), ['end']);
 });
+
+// ---- the Run button (docs/RUN.md) ----
+
+const RAN = { compiled: true, messages: [], run: { stdout: 'Sum of even numbers: 30\nThat is big\n', stderr: '', status: 0, signal: null, timedOut: false,
+  truncated: false, cpuLimit: false, fileLimit: false, durationMs: 12 }, limits: { wallMs: 5000, cpuSeconds: 2, memoryBytes: 268435456, outputBytes: 65536 } };
+const runAnswer = (run, extra) => (route) => (route === 'run'
+  ? { status: 200, body: Object.assign({}, RAN, extra, { run: Object.assign({}, RAN.run, run) }) } : success(route));
+const output = (h) => h.document.querySelector('.fccOutput');
+const outputText = (h) => output(h).textContent;
+
+test('the program runs on a click of Run only: never on a change, nor with compile on change', async (t) => {
+  const h = await panel(t, { ask: runAnswer({}) });
+  await h.advance(600);
+  await h.setCode(OTHER);
+  await h.advance(800);
+  await h.setToggle('Autosave the .cpp', true);
+  await h.setCode(SHAPES);
+  await h.advance(800);
+  h.button('Compile').click();
+  await settle();
+  assert.ok(h.asked.length >= 3);
+  assert.deepEqual(h.asked.filter((request) => request.route === 'run'), [], 'nothing was run');
+  assert.equal(outputText(h), 'Run compiles the program and runs it once, with the input above.');
+  h.document.querySelector('.fccInput').value = '10\n';
+  h.button('Run').click();
+  assert.equal(outputText(h), 'Running…');
+  assert.equal(h.button('Run').disabled, true);
+  h.button('Run').click(); // a second click while it runs asks for nothing
+  await settle();
+  const runs = h.asked.filter((request) => request.route === 'run');
+  assert.deepEqual(runs, [{ route: 'run', method: 'POST', body: { code: h.generate().code, input: '10\n' } }]);
+  assert.equal(outputText(h), 'Sum of even numbers: 30\nThat is big\nIt ended with status 0 after 0 s.');
+  assert.equal(h.button('Run').disabled, false);
+});
+
+test('how a run ended: each limit, a signal, a status that is not 0, and stderr apart', async (t) => {
+  const cases = [
+    [{ timedOut: true, signal: 'SIGKILL', status: null, stdout: '' }, 'Stopped after 5 s: that is as long as a program may run.'],
+    [{ truncated: true, signal: 'SIGKILL', status: null, stdout: 'yyyy' }, 'yyyy\nStopped: it wrote more than 64 KiB, as much as the panel shows. What it wrote first is above.'],
+    [{ cpuLimit: true, signal: 'SIGXCPU', status: null, stdout: '' }, 'Stopped: it used 2 s of processor time, as much as a program may use.'],
+    [{ fileLimit: true, signal: 'SIGXFSZ', status: null, stdout: '' }, 'Stopped: it wrote a file larger than a program may write.'],
+    [{ signal: 'SIGSEGV', status: null, stdout: '', durationMs: 340 }, 'It ended with the signal SIGSEGV (it read or wrote memory that is not its own), after 0.3 s.'],
+    [{ status: 1, stdout: 'no\n', stderr: 'bad input\n', durationMs: 1200 }, 'no\nbad input\nIt ended with status 1 after 1.2 s.']
+  ];
+  for (const [run, text] of cases) {
+    const h = await panel(t, { settings: OFF, ask: runAnswer(run) });
+    h.button('Run').click();
+    await settle();
+    assert.equal(outputText(h), text);
+    const end = output(h).children[output(h).children.length - 1];
+    assert.equal(end.classList.contains('fccBad'), true, text);
+  }
+  const h = await panel(t, { settings: OFF, ask: runAnswer({ status: 1, stdout: 'no\n', stderr: 'bad input\n' }) });
+  h.button('Run').click();
+  await settle();
+  assert.deepEqual(output(h).children.map((node) => node.className), ['', 'fccStderr', 'fccEnd fccBad']);
+});
+
+test('a program that does not compile is not run, and the compiler panel shows why', async (t) => {
+  const messages = [{ severity: 'error', line: 9, column: 5, text: "'x' was not declared in this scope" }];
+  const h = await panel(t, { settings: OFF, ask: (route) => ({ status: 200, body: { compiled: false, status: 1, messages } }) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(outputText(h), 'It did not compile, so it did not run: the compiler panel says why.');
+  assert.equal(h.summary(), 'Compiler: 1 error');
+  assert.match(h.list('.fccMessages')[0], /'x' was not declared in this scope/);
+});
+
+test('a helper that cannot run programs says why, in the output box', async (t) => {
+  const error = 'The helper runs a program only in a sandbox, and it cannot make one here: bubblewrap (bwrap) is not installed. Nothing was run.';
+  const h = await panel(t, { settings: OFF, ask: () => ({ status: 503, body: { error } }) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(outputText(h), error);
+  assert.equal(h.status().textContent.startsWith('23 lines of C++'), true, 'the status line is about the code, not the run');
+});
+
+test('after a change of the code the last output is marked as older; a diagram with errors cannot run', async (t) => {
+  const h = await panel(t, { settings: OFF, ask: runAnswer({}) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(output(h).classList.contains('fccStale'), false);
+  await h.setCode(OTHER);
+  await h.advance(250);
+  assert.equal(output(h).classList.contains('fccStale'), true);
+  assert.match(outputText(h), /The code has changed since this run\.$/);
+  const broken = SHAPES.replace('value="Start"', 'value=""').replace(/source="start"/g, 'source="nowhere"');
+  await h.setCode(broken);
+  await h.advance(250);
+  assert.equal(h.button('Run').disabled, true);
+  const before = h.asked.length;
+  h.button('Run').click();
+  await settle();
+  assert.equal(h.asked.length, before);
+});
