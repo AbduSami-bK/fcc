@@ -45,7 +45,8 @@
 .fccLine.fccFromShape{cursor:pointer}\
 .fccLine.fccFromShape:hover,.fccIssue.fccFromShape:hover,.fccMessage.fccFromShape:hover{background:light-dark(#f1f3f4,#2b2e31)}\
 .fccLine.fccMark{background:light-dark(#fce8e6,#3a1f1c);box-shadow:inset 3px 0 0 light-dark(#b3261e,#f28b82)}\
-.fccIssues,.fccMessages{max-height:32%;overflow:auto;flex:none;font-size:12px;padding:4px 10px;border-top:1px solid light-dark(#e3e3e3,var(--dark-border-color))}\
+.fccIssues{max-height:32%;overflow:auto;flex:none;font-size:12px;padding:4px 10px;border-top:1px solid light-dark(#e3e3e3,var(--dark-border-color))}\
+.fccMessages{overflow:auto;flex:1 1 auto;min-height:0;font-size:12px;padding:4px 10px;border-top:1px solid light-dark(#e3e3e3,var(--dark-border-color))}\
 .fccIssue,.fccMessage{display:flex;gap:6px;padding:2px 0}\
 .fccIssue.fccFromShape,.fccMessage.fccFromShape{cursor:pointer}\
 .fccSeverity{flex:none;width:54px;font-weight:600}\
@@ -54,13 +55,15 @@
 .fcc-note{color:light-dark(#5f6368,#9aa0a6)}\
 .fccWhere{flex:none;width:4.6em;color:light-dark(#5f6368,#9aa0a6)}\
 .fccText{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}\
-.fccCompiler{flex:none;display:flex;flex-direction:column;min-height:0;border-top:1px solid light-dark(var(--border-color),var(--dark-border-color))}\
+.fccCompiler{flex:none;max-height:36%;display:flex;flex-direction:column;min-height:0;border-top:1px solid light-dark(var(--border-color),var(--dark-border-color))}\
 .fccCompilerHead{flex:none;display:flex;align-items:center;gap:6px;width:100%;border:0;background:light-dark(#f6f6f6,var(--dark-toolbar-color));padding:7px 10px;text-align:left;cursor:pointer;font-size:12px;overflow:hidden;white-space:nowrap}\
 .fccCompilerHead:hover{background:light-dark(#ebebeb,#2b2e31)}\
 .fccArrow{flex:none;width:1em}\
 .fccEmpty{color:light-dark(#5f6368,#9aa0a6);font-size:12px;padding:6px 10px}\
 .fccToolbarButton{flex:none;align-self:center;margin:2px 6px;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));border-radius:6px;background:light-dark(#f6f6f6,transparent);color:light-dark(#333,var(--dark-text-color));padding:3px 10px;font-size:12px;line-height:16px;text-decoration:none;cursor:pointer;user-select:none}\
 .fccToolbarButton:hover{background:light-dark(#ebebeb,#2b2e31)}\
+.geEditor.geSketch>.geFooterToolbar:not(.geEmbedInline *){right:calc(12px + var(--fcc-width,0px))}\
+.geEditor.geSketch>.geToolbarContainer:has(.geStatus){right:calc(12px + var(--fcc-width,0px))!important;max-width:calc(100% - 170px - var(--fcc-width,0px))!important}\
 ';
 
   function element(tag, className, text) {
@@ -469,6 +472,33 @@
       if (lineNodes[index]) lineNodes[index].scrollIntoView({ block: 'nearest' });
     }
 
+    var watchedWindow = null; // the Format window that placeFloating listens to
+    // Keeps Sketch/Minimal floating Format window and Sketch bars clear of the panel.
+    function placeFloating() {
+      var width = settings.hidden ? 0 : (panel.getBoundingClientRect().width || settings.width);
+      if (grid.style && grid.style.setProperty) {
+        if (settings.hidden) grid.style.removeProperty('--fcc-width');
+        else grid.style.setProperty('--fcc-width', width + 'px');
+      }
+      var formatWindow = ui.formatWindow ? ui.formatWindow.window : null;
+      // draw.io may create it long after the plugin started, on its first use.
+      if (formatWindow && formatWindow !== watchedWindow && formatWindow.addListener) {
+        watchedWindow = formatWindow;
+        formatWindow.addListener(mxEvent.SHOW, placeFloating);
+      }
+      var fw = formatWindow ? formatWindow.div : null;
+      if (!fw || fw.style.display === 'none') return;
+      var panelLeft = panel.getBoundingClientRect().left;
+      var rect = fw.getBoundingClientRect();
+      if (!settings.hidden && panelLeft > 0 && rect.width > 0 && rect.right > panelLeft - 12) {
+        if (!('fccSavedLeft' in fw.dataset)) fw.dataset.fccSavedLeft = fw.style.left || '';
+        fw.style.left = Math.max(10, Math.round(panelLeft - rect.width - 12)) + 'px';
+      } else if (settings.hidden && 'fccSavedLeft' in fw.dataset) {
+        fw.style.left = fw.dataset.fccSavedLeft;
+        delete fw.dataset.fccSavedLeft;
+      }
+    }
+
     function setHidden(hidden) {
       settings.hidden = hidden;
       storeSettings(settings);
@@ -482,6 +512,7 @@
         state.compileTimer = 0;
       }
       ui.refresh(true); // the diagram takes the width back, or gives it up
+      placeFloating();
       if (!hidden) regenerate();
     }
 
@@ -508,13 +539,14 @@
       var move = function (e) {
         settings.width = Math.max(280, Math.min(right - e.clientX, window.innerWidth - 260));
         panel.style.width = settings.width + 'px';
-        if (!frame) frame = requestAnimationFrame(function () { frame = 0; ui.refresh(true); });
+        if (!frame) frame = requestAnimationFrame(function () { frame = 0; ui.refresh(true); placeFloating(); });
       };
       var up = function () {
         document.removeEventListener('pointermove', move);
         document.removeEventListener('pointerup', up);
         storeSettings(settings);
         ui.refresh(true);
+        placeFloating();
       };
       document.addEventListener('pointermove', move);
       document.addEventListener('pointerup', up);
@@ -534,6 +566,15 @@
         ui.menus.addMenuItems(menu, ['-', 'fcc'], parent);
       };
     }
+    // Sketch and Minimal hide the Extras menu; hook their Diagram menu instead.
+    var diagramMenu = ui.menus && grid.classList && grid.classList.contains('geSimple') ? ui.menus.get('diagram') : null;
+    if (diagramMenu && diagramMenu.funct) {
+      var oldDiagramMenu = diagramMenu.funct;
+      diagramMenu.funct = function (menu, parent) {
+        oldDiagramMenu.apply(this, arguments);
+        ui.menus.addMenuItems(menu, ['-', 'fcc'], parent);
+      };
+    }
 
     var toolbarButton = element('a', 'fccToolbarButton', 'FCC');
     toolbarButton.title = 'Show or hide the FCC panel';
@@ -542,10 +583,27 @@
       setHidden(!settings.hidden);
     });
     // The toolbar is a flex row; the button goes in front of its last group
-    // (Fullscreen, Format, Collapse), not on top of it. No such group: at the end.
-    var toolbarEnd = ui.toolbarContainer ? ui.toolbarContainer.querySelector('.geToolbarEnd') : null;
-    if (toolbarEnd) ui.toolbarContainer.insertBefore(toolbarButton, toolbarEnd);
-    else if (ui.toolbarContainer) ui.toolbarContainer.appendChild(toolbarButton);
+    // (Fullscreen, Format, Collapse), not on top of it. Sketch/Minimal hide it
+    // and use .geSketchMainMenu or .geMenubarContainer instead.
+    var toolbarShown = ui.toolbarContainer && (!document.contains || document.contains(ui.toolbarContainer))
+      && (typeof getComputedStyle !== 'function' || getComputedStyle(ui.toolbarContainer).display !== 'none');
+    if (toolbarShown) {
+      var toolbarEnd = ui.toolbarContainer.querySelector('.geToolbarEnd');
+      if (toolbarEnd) ui.toolbarContainer.insertBefore(toolbarButton, toolbarEnd);
+      else ui.toolbarContainer.appendChild(toolbarButton);
+    } else {
+      var sketchBar = grid.querySelector('.geSketchMainMenu');
+      var simpleBar = sketchBar ? null : (ui.menubarContainer || grid.querySelector('.geMenubarContainer'));
+      if (sketchBar) sketchBar.appendChild(toolbarButton);
+      else if (simpleBar) {
+        var anchor = simpleBar.querySelector('.geStatus') || simpleBar.querySelector('.geButtonContainer');
+        if (anchor && anchor.parentNode === simpleBar) simpleBar.insertBefore(toolbarButton, anchor);
+        else simpleBar.appendChild(toolbarButton);
+      }
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('resize', placeFloating);
+    }
 
     graph.model.addListener(mxEvent.CHANGE, function () {
       // Typing and dragging change the model in bursts: wait for the end of one.
