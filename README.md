@@ -4,9 +4,11 @@ Draw a flowchart in [draw.io](https://www.drawio.com/) and FCC turns it into a
 C++17 program. It can also compile the program with g++ and run it. Compiler
 errors point back to the shape they came from.
 
+![Open a sample, change a shape, and run the program](docs/demo.gif)
+
 ![A flowchart that uses every basic shape](docs/shapes.png)
 
-FCC turns that flowchart (`samples/shapes.drawio`) into:
+FCC turns the second flowchart (`samples/shapes.drawio`) into:
 
 ```cpp
 int main() {
@@ -38,7 +40,7 @@ int main() {
 | Command line (`bin/fcc.js`): generate, `--compile`, `--run` | done |
 | Samples (`samples/`): 11 flowcharts, compiled and run by `npm run check` | done |
 | Tested with draw.io desktop 32.8 (Flatpak): it opens and renders the files, and its re-saved files give the same C++ | done |
-| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: 24 tests against a stand-in browser, and checked in a browser with draw.io 32.8.0 |
+| draw.io plugin (`plugin/`): side panel with the live code, notes of the diagram, and a compiler panel | done: tested against a stand-in browser, and checked in Chrome with draw.io 32.8.0 |
 | Local helper (`helper/`): serves draw.io with the plugin, and compiles with g++ for it | done |
 | Run button: the helper runs the program in a sandbox (`helper/sandbox.js`, [docs/RUN.md](docs/RUN.md)) | done: a test for every limit, on Linux x64 |
 | Sub-programs: a page per function ([docs/FUNCTIONS.md](docs/FUNCTIONS.md)) | done |
@@ -78,7 +80,8 @@ The FCC panel is the column on the right:
   **Autosave the .cpp** (off): the code is also written to a file after
   every change, as `out/<name of the diagram>.cpp`.
 - **Hide** closes the panel. **Extras ▸ FCC panel**, or the **FCC** button at
-  the right of the toolbar, brings it back.
+  the right of the toolbar, brings it back. In the Sketch and Minimal themes
+  the menu item is under **Diagram**.
 
 The helper compiles, and it runs a program only for the Run button, in a
 sandbox: bubblewrap with namespaces of its own (no network, no other
@@ -116,7 +119,9 @@ Options of the helper: `--port N` (default 8631), `--save-dir DIR` (default
 - g++ with C++17 support, for `--compile`, `--run`, `npm run check` and the
   compiler panel of the plugin.
 - For the Run button of the panel: Linux, with bubblewrap (`bwrap`, the
-  package `bubblewrap`) and `prlimit` (util-linux).
+  package `bubblewrap`) and `prlimit` (util-linux). Where the system keeps
+  user namespaces from ordinary programs (Ubuntu 23.10 and newer may, through
+  AppArmor), the panel says that the sandbox cannot be made and runs nothing.
 - draw.io, desktop or web, to draw the flowcharts. The plugin needs the draw.io
   web app, which `npm run setup` downloads once (internet, 52 MB).
 
@@ -211,8 +216,9 @@ show exactly `samples/shapes.expected.cpp`, and the compiler panel must say
   malformed files that a strict parser would reject.
 - The plugin works in the draw.io that the helper serves. app.diagrams.net and
   the desktop app load their own plugins only, so there is no panel in them.
-- The panel was checked with draw.io 32.8.0 in its Classic theme, in light and
-  in dark mode. The Sketch and Minimal themes were not checked.
+- The panel was checked with draw.io 32.8.0 in Chrome and Firefox, in the
+  Classic, Sketch and Minimal themes. Safari was not tried. With `?offline=1`
+  in the address draw.io loads no plugins, so there is no panel.
 - The tests of the panel lay nothing out. The look, the themes and the place
   of the panel in the real draw.io are checked in a browser only.
 

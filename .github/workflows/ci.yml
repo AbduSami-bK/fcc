@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install bubblewrap, for the tests of the Run sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bubblewrap
+          bwrap --ro-bind / / --unshare-user true || echo "bwrap is refused before the setting below"
+          # Ubuntu 23.10 and newer keep user namespaces from programs without an AppArmor profile.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The sandbox works here, so that its tests are not skipped
+        run: node -e "const r = require('./helper/sandbox').available(); console.log(r); process.exit(r.ok ? 0 : 1)"
+      - run: npm test
+      - run: npm run check
