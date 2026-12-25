@@ -52,6 +52,14 @@
     return 'process';
   }
 
+  // The predefined-process shape, the one that calls a function (docs/FUNCTIONS.md):
+  // shape=process (General and Flowchart palettes) or mxgraph.flowchart.predefined_process.
+  function isCall(style) {
+    const shape = String(parseStyle(style).shape || '').toLowerCase();
+    const short = shape.split('.').pop().replace(/[_\-]/g, '');
+    return shape === 'process' || short === 'predefinedprocess' || short === 'subroutine';
+  }
+
   function ioHintOf(style) {
     const short = String(parseStyle(style).shape || '').toLowerCase().split('.').pop().replace(/[_\-]/g, '');
     if (short === 'manualinput') return 'input';
@@ -122,6 +130,7 @@
         const node = {
           id, kind, style, label: value,
           ioHint: kind === 'io' ? ioHintOf(style) : null,
+          call: kind === 'process' && isCall(style),
           lines: labels.plainLines(value, parseStyle(style).html === '1'),
           out: [], in: []
         };
@@ -248,5 +257,5 @@
     return { nodes, entry, edges, diagnostics };
   }
 
-  return { buildGraph, classify, parseStyle };
+  return { buildGraph, classify, parseStyle, isCall };
 }));

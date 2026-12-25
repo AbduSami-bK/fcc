@@ -2,7 +2,10 @@
  * fcc.js - the entry point used by the CLI, the helper and the plugin.
  *
  * Node:   const fcc = require('./src/fcc'); fcc.generate(xmlString, { name })
- * Browser: window.FCC.parseXmlString / FCC.generateFromDocument / FCC.generateFromModel
+ * Browser: window.FCC.parseXmlString / FCC.generateFromDocument / FCC.generateFromModel / FCC.generatePages
+ *
+ * A file of several pages is one program when some of its pages are functions
+ * (docs/FUNCTIONS.md); the key of a page is then its index.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -16,6 +19,7 @@
     root.FCC.generate = api.generate;
     root.FCC.generateFromDocument = api.generateFromDocument;
     root.FCC.generateFromModel = api.generateFromModel;
+    root.FCC.generatePages = api.generatePages;
   }
 }(typeof self !== 'undefined' ? self : this, function (xml, generateModule, zlib) {
   'use strict';
@@ -95,12 +99,65 @@
 
   const generateFromModel = (model, options) => generateModule.generateFromModel(model, options);
 
+  // The index of the page that options.page names (a name, or a number), as modelOf finds it.
+  function pageIndex(doc, options) {
+    const page = options && options.page;
+    if (page === undefined || page === null) return 0;
+    const list = pages(doc);
+    const wanted = String(page);
+    const byName = list.find((entry) => entry.name === wanted);
+    return byName ? byName.index : Number(wanted);
+  }
+
   const generateFromDocument = (doc, options) => {
-    const page = modelOf(doc, options);
-    return generateFromModel(page.model, Object.assign({}, options, { name: (options && options.name) || page.name }));
+    const page = modelOf(doc, options); // the page asked for must be there and readable
+    const all = doc.documentElement.nodeName === 'mxfile' ? pages(doc) : [];
+    if (all.length < 2) {
+      return generateFromModel(page.model, Object.assign({}, options, { name: (options && options.name) || page.name }));
+    }
+    const wanted = pageIndex(doc, options);
+    const list = all.map((entry) => {
+      if (entry.index === wanted) return { key: entry.index, name: entry.name, model: page.model };
+      try {
+        return { key: entry.index, name: entry.name, model: modelOf(doc, { page: entry.index }).model };
+      } catch (e) {
+        return { key: entry.index, name: entry.name, model: null, error: e.message };
+      }
+    });
+    return generateModule.generateProgram(list, { main: wanted, name: options && options.name });
   };
+
+  /*
+   * The pages of an editor: [{ key, name, xml }] (xml: the text of a <mxGraphModel>,
+   * or of a <diagram> element that holds one, compressed or not), options { main, name }.
+   */
+  function generatePages(list, options) {
+    const read = list.map((entry) => {
+      try {
+        const doc = parseXmlString(entry.xml);
+        const model = doc.documentElement.nodeName === 'diagram'
+          ? modelOf(parseXmlString(`<mxfile>${entry.xml}</mxfile>`)).model : doc.documentElement;
+        return { key: entry.key, name: entry.name, model };
+      } catch (e) {
+        return { key: entry.key, name: entry.name, model: null, error: e.message };
+      }
+    });
+    return generateModule.generateProgram(read, options);
+  }
+
+  // The pages of a draw.io document with what each is: [{ index, name, signature? }].
+  function pageKinds(doc) {
+    return pages(doc).map((entry) => {
+      try {
+        const signature = generateModule.pageSignature(modelOf(doc, { page: entry.index }).model);
+        return signature ? Object.assign({}, entry, { signature: signature.definition.slice(0, -2) }) : entry;
+      } catch (e) {
+        return entry;
+      }
+    });
+  }
 
   const generate = (text, options) => generateFromDocument(parseXmlString(text), options);
 
-  return { parseXmlString, decompress, pages, modelOf, generate, generateFromDocument, generateFromModel };
+  return { parseXmlString, decompress, pages, pageKinds, modelOf, generate, generateFromDocument, generateFromModel, generatePages };
 }));

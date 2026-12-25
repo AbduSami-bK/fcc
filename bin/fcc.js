@@ -7,6 +7,8 @@
  *   fcc flow.drawio --compile           compile with g++, report by shape
  *   fcc flow.drawio --run               compile and run
  *   fcc flow.drawio --list              the pages of the file
+ *
+ * A file whose pages hold functions is one program (docs/FUNCTIONS.md).
  */
 'use strict';
 
@@ -22,8 +24,9 @@ const HELP = `usage: fcc <file.drawio> [options]
 Turns the flowchart of a draw.io page into C++17.
 
   -o, --output FILE   write the C++ to FILE ("-" is stdout, the default)
-  -p, --page PAGE     the page to use, by name or by number (default: the first page)
-      --list          list the pages of the file
+  -p, --page PAGE     the page to use, by name or by number (default: the first page);
+                      with function pages, the main page of the program
+      --list          list the pages of the file, and which are functions
       --compile       compile with g++ and report errors and warnings by shape
       --run           compile and run the program
       --cxx COMMAND   the C++ compiler (default: g++, or $CXX)
@@ -64,11 +67,20 @@ function parseArgs(argv) {
   return { opts };
 }
 
+// " [shape "…"]" for a shape, with its page in a program of several pages
+// (docs/FUNCTIONS.md), where an id names a shape within its page only.
+function shapeName(result, id, page) {
+  const graph = page !== undefined && page !== null && result.graphs ? result.graphs.get(page) : result.graph;
+  const node = id && graph ? graph.nodes.get(id) : null;
+  if (!node || !node.title) return '';
+  const pageName = page !== undefined && page !== null && result.pageNames ? result.pageNames.get(page) : null;
+  return pageName !== null && pageName !== undefined ? ` [page "${pageName}", shape "${node.title}"]` : ` [shape "${node.title}"]`;
+}
+
 // The title of the shape a generated line came from, when there is one.
 function shapeOf(result, line) {
-  const id = line > 0 && result.lines[line - 1] ? result.lines[line - 1].node : null;
-  const node = id ? result.graph.nodes.get(id) : null;
-  return node && node.title ? ` [shape "${node.title}"]` : '';
+  const entry = line > 0 ? result.lines[line - 1] : null;
+  return entry ? shapeName(result, entry.node, entry.page) : '';
 }
 
 function main(argv) {
@@ -88,14 +100,14 @@ function main(argv) {
   try {
     const doc = fcc.parseXmlString(text);
     if (o.list) {
-      for (const page of fcc.pages(doc)) process.stdout.write(`${page.index}  ${page.name}\n`);
+      for (const page of fcc.pageKinds(doc)) process.stdout.write(`${page.index}  ${page.name}${page.signature ? `  (function ${page.signature})` : ''}\n`);
       return 0;
     }
     const result = fcc.generateFromDocument(doc, { page: o.page });
+    if (result.graphs) result.pageNames = new Map(fcc.pages(doc).map((page) => [page.index, page.name]));
     for (const d of result.diagnostics) {
       if (o.quiet && d.severity !== 'error') continue;
-      const node = d.node ? result.graph.nodes.get(d.node) : null;
-      process.stderr.write(`${o.file}: ${d.severity}: ${d.message}${node && node.title ? ` [shape "${node.title}"]` : ''}\n`);
+      process.stderr.write(`${o.file}: ${d.severity}: ${d.message}${shapeName(result, d.node, d.page)}\n`);
     }
     if (!result.ok) return 1;
     if (o.output && o.output !== '-') fs.writeFileSync(o.output, result.code);

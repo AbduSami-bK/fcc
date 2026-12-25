@@ -10,6 +10,8 @@
  *   GET  /plugins/fcc.js         the plugin: src/*.js and plugin/plugin.js in one file
  *   POST /compile    { code }    compiled with g++  ->  { ok, messages }
  *   POST /save   { name, code }  written as <save-dir>/<name>.cpp  ->  { path }
+ *   GET  /fcc/samples/index.json the sample flowcharts: [{ name, title }]
+ *   GET  /fcc/samples/<name>.drawio  one of them, from samples/
  *
  * Any web page can send a request to 127.0.0.1 (REVIEW.md), so the two POST
  * routes answer the draw.io that this helper serves only, and they give out
@@ -24,10 +26,14 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { compile } = require('./compile');
+const fcc = require('../src/fcc');
+const labels = require('../src/labels');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGIN = '/plugins/fcc.js';
 const PLUGIN_FILE = 'plugins/fcc.js'; // as draw.io names it, relative to its page
+const SAMPLES = '/fcc/samples/'; // under /fcc/, so that no file of draw.io can have the name
+const SAMPLE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 // Each file uses the ones before it, so the order is fixed.
 const PLUGIN_PARTS = ['src/labels.js', 'src/structure.js', 'src/graph.js', 'src/generate.js', 'src/xml.js', 'src/fcc.js', 'plugin/plugin.js'];
 const ADDRESSES = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/; // the Host header of a page on this machine
@@ -239,11 +245,45 @@ function fileStem(title) {
     .slice(0, 64) || 'flowchart';
 }
 
+/*
+ * The sample flowcharts: every samples/<name>.drawio, by name. The title is the
+ * text of the shape with the id "title" (tools/build-samples.js writes one), or
+ * the name of the first page, capitalized. A file that cannot be read is not offered.
+ */
+function sampleList(dir) {
+  let files;
+  try {
+    files = fs.readdirSync(dir);
+  } catch (e) {
+    return [];
+  }
+  const list = [];
+  for (const file of files.sort()) {
+    const match = /^(.+)\.drawio$/.exec(file);
+    if (!match || !SAMPLE_NAME.test(match[1])) continue;
+    try {
+      const info = fs.lstatSync(path.join(dir, file));
+      if (!info.isFile()) continue; // a link or a directory is not a sample
+      const doc = fcc.parseXmlString(fs.readFileSync(path.join(dir, file), 'utf8'));
+      const titleCell = Array.from(doc.documentElement.getElementsByTagName('mxCell')).find((cell) => cell.getAttribute('id') === 'title');
+      const pages = fcc.pages(doc);
+      const title = (titleCell ? labels.plainLines(titleCell.getAttribute('value') || '', true).join(' ') : '')
+        || (pages[0] && pages[0].name) || match[1];
+      const shown = title.charAt(0).toUpperCase() + title.slice(1);
+      list.push({ name: match[1], title: shown.slice(0, 120) });
+    } catch (e) {
+      // not a draw.io file: left out
+    }
+  }
+  return list;
+}
+
 function createServer(options) {
   const settings = options || {};
   // Real paths, for the comparison with the files that are asked for.
   const vendorDir = fs.realpathSync(path.resolve(settings.vendorDir || path.join(ROOT, 'vendor')));
   const saveDir = path.resolve(settings.saveDir || path.join(ROOT, 'out'));
+  const samplesDir = path.resolve(settings.samplesDir || path.join(ROOT, 'samples'));
   fs.mkdirSync(saveDir, { recursive: true });
 
   const reply = (response, status, body, headers) => {
@@ -292,6 +332,21 @@ function createServer(options) {
   // Short, and different as soon as the plugin is.
   const pluginVersion = () => crypto.createHash('sha1').update(pluginSource()).digest('hex').slice(0, 10);
   const plugin = (response) => reply(response, 200, pluginSource(), { 'Content-Type': 'text/javascript; charset=utf-8' });
+
+  // GET /fcc/samples/index.json and /fcc/samples/<name>.drawio. Only a name of
+  // the list is served, so nothing but a sample can be reached by this route.
+  function sample(pathname, request, response) {
+    const list = sampleList(samplesDir);
+    const rest = pathname.slice(SAMPLES.length);
+    if (rest === 'index.json') {
+      replyJson(response, 200, list);
+      return;
+    }
+    const match = /^(.+)\.drawio$/.exec(rest);
+    if (!match || !list.some((entry) => entry.name === match[1])) throw { status: 404, error: 'There is no such sample.' };
+    reply(response, 200, request.method === 'HEAD' ? '' : fs.readFileSync(path.join(samplesDir, `${match[1]}.drawio`)),
+      { 'Content-Type': 'application/xml; charset=utf-8' });
+  }
 
   async function compileRequest(request, response) {
     const body = await readJson(request);
@@ -414,6 +469,10 @@ function createServer(options) {
         return;
       }
       if (pathname === '/compile' || pathname === '/save') throw { status: 405, error: 'Use POST.' };
+      if (pathname.startsWith(SAMPLES)) {
+        sample(pathname, request, response);
+        return;
+      }
       serve(pathname, request, response);
       return;
     }
@@ -503,4 +562,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((status) => { process.exitCode = status; });
 }
 
-module.exports = { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION, includeDirs, within, strays };
+module.exports = { createServer, startServer, refusal, publicMessage, fileStem, sampleList, POST_CONFIG_ADDITION, includeDirs, within, strays };

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const { execFileSync, spawnSync } = require('child_process');
-const { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION, includeDirs, within, strays } = require('../helper/server');
+const { createServer, startServer, refusal, publicMessage, fileStem, sampleList, POST_CONFIG_ADDITION, includeDirs, within, strays } = require('../helper/server');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = 'src/labels.js'; // the first file of the plugin
@@ -367,4 +367,50 @@ test('with the real draw.io: the server starts, and a port in use is named', { s
   assert.equal(bundle.status, 200);
   assert.ok(bundle.text.endsWith(`${fs.readFileSync(path.join(ROOT, 'plugin', 'plugin.js'), 'utf8')}\n`));
   await assert.rejects(startServer({ port }), /in use/);
+});
+
+test('the samples: a list with their titles, and each .drawio of the list, nothing else', async (t) => {
+  const f = await fixture(t, APP);
+  const list = JSON.parse((await f.get('/fcc/samples/index.json')).text);
+  const names = fs.readdirSync(path.join(ROOT, 'samples')).filter((file) => file.endsWith('.drawio')).map((file) => file.slice(0, -7)).sort();
+  assert.deepEqual(list.map((entry) => entry.name), names);
+  assert.deepEqual(list.find((entry) => entry.name === 'hello'), { name: 'hello', title: 'Hello: start, one output, end' });
+  assert.equal(list.find((entry) => entry.name === 'shapes').title, 'Shapes', 'without a title shape: the name of the page');
+  const hello = await f.get('/fcc/samples/hello.drawio');
+  assert.equal(hello.status, 200);
+  assert.match(hello.headers['content-type'], /^application\/xml/);
+  assert.equal(hello.text, fs.readFileSync(path.join(ROOT, 'samples', 'hello.drawio'), 'utf8'));
+  for (const urlPath of ['/fcc/samples/nope.drawio', '/fcc/samples/hello.expected.cpp', '/fcc/samples/hello.stdin', '/fcc/samples/',
+    '/fcc/samples/../package.json', '/fcc/samples/%2e%2e%2fpackage.json', '/fcc/samples/..%2fREADME.drawio', '/fcc/samples/hello.drawio%00']) {
+    const answer = await f.get(urlPath);
+    assert.equal(answer.status, 404, urlPath);
+    assert.doesNotMatch(answer.text, /int main|"name"/, urlPath);
+  }
+  // A POST is not a way in either.
+  assert.equal((await f.post('/fcc/samples/index.json', {})).status, 404);
+});
+
+test('a sample is a regular .drawio file with a plain name; a link, a directory or a file that is not draw.io is not offered', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-samples-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const real = fs.readFileSync(path.join(ROOT, 'samples', 'sum.drawio'), 'utf8');
+  fs.writeFileSync(path.join(dir, 'b.drawio'), real);
+  fs.writeFileSync(path.join(dir, 'a.drawio'), '<mxfile><diagram name="first page"><mxGraphModel><root/></mxGraphModel></diagram></mxfile>');
+  fs.writeFileSync(path.join(dir, 'broken.drawio'), 'not xml <');
+  fs.writeFileSync(path.join(dir, 'Upper.drawio'), real);
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'x');
+  fs.mkdirSync(path.join(dir, 'dir.drawio'));
+  fs.symlinkSync(path.join(ROOT, 'samples', 'hello.drawio'), path.join(dir, 'link.drawio'));
+  assert.deepEqual(sampleList(dir), [{ name: 'a', title: 'First page' }, { name: 'b', title: 'Sum 1..10: a for loop' }]);
+  assert.deepEqual(sampleList(path.join(dir, 'missing')), []);
+});
+
+test('a link among the samples is not served', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-samples-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'secret.txt'), 'secret');
+  fs.symlinkSync(path.join(dir, 'secret.txt'), path.join(dir, 'link.drawio'));
+  const f = await fixture(t, APP, { samplesDir: dir });
+  assert.deepEqual(JSON.parse((await f.get('/fcc/samples/index.json')).text), []);
+  assert.equal((await f.get('/fcc/samples/link.drawio')).status, 404);
 });
