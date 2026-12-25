@@ -69,7 +69,7 @@ function editor(doc, model, options) {
   const ui = {
     container: doc.createElement('div'),
     toolbarContainer: options.toolbar === false ? undefined : doc.createElement('div'),
-    currentPage: { getName: () => (options.pageName === undefined ? 'shapes' : options.pageName) },
+    currentPage: { getName: () => (options.pageName === undefined ? 'shapes' : options.pageName), getId: () => 'only' },
     file: options.file ? { getTitle: () => options.file } : null,
     reads: 0,
     refreshed: 0,
@@ -91,6 +91,22 @@ function editor(doc, model, options) {
     }
   };
   if (ui.menus) ui.menus.get = (name) => ui.menus[name];
+  // options.pages: [{ id, name, model }], the pages of a file; the first is open. A page
+  // that is not open keeps its model in its root, as draw.io keeps the cells of a page.
+  if (options.pages) {
+    ui.pages = options.pages.map((entry) => ({ getId: () => entry.id, getName: () => entry.name, root: { xml: entry.model } }));
+    ui.currentPage = ui.pages[0];
+    model = options.pages[0].model;
+    ui.selectPage = (target) => {
+      ui.currentPage.root = { xml: ui.model };
+      ui.currentPage = target;
+      ui.model = target.root.xml;
+      ui.emit('pageSelected');
+    };
+  }
+  // draw.io's way to open a file from memory; "noOpen": a draw.io without it.
+  ui.opened = [];
+  if (!options.noOpen) ui.openLocalFile = (data, name, temp) => { ui.opened.push({ data, name, temp }); };
   ui.getCurrentFile = () => ui.file;
   Object.defineProperty(ui, 'model', { get: () => model, set: (text) => { model = text; readCells(text); } });
   ui.actions.addAction = function (name, funct) {
@@ -129,6 +145,9 @@ function editor(doc, model, options) {
   return Object.assign(ui, { select });
 }
 
+// A helper without samples (the list is empty), unless a test gives options.get.
+const noSamples = (route) => (route === 'fcc/samples/index.json' ? { status: 200, body: [] } : { status: 404, body: '' });
+
 const success = (route) => ({ status: 200, body: route === 'save' ? { path: 'out/shapes.cpp' } : { messages: [] } });
 
 // The panel running in a fresh "browser": the served plugin, a document, local
@@ -137,7 +156,7 @@ const success = (route) => ({ status: 200, body: route === 'save' ? { path: 'out
 async function panel(t, options = {}) {
   const doc = new BrowserDocument();
   const time = clock();
-  const h = { document: doc, asked: [], copied: [], logs: [] };
+  const h = { document: doc, asked: [], fetched: [], copied: [], logs: [] };
   const saved = options.settings === undefined ? '{}' : typeof options.settings === 'string' ? options.settings : JSON.stringify(options.settings);
   const store = storage({ [STORAGE]: saved });
   const ui = editor(doc, options.model || SHAPES, options);
@@ -154,9 +173,18 @@ async function panel(t, options = {}) {
     requestAnimationFrame: time.requestAnimationFrame,
     mxEvent: { CHANGE: 'change' },
     mxResources: { parse() {} },
-    mxUtils: { getXml: (node) => node.xml },
+    mxUtils: { getXml: (node) => node.xml, createXmlDocument: () => ({}) },
+    // What the panel uses to read a page that is not open (draw.io's getPageXmlForDiff).
+    mxCodec: function () { this.encode = (graphModel) => ({ xml: graphModel.root.xml }); },
+    mxGraphModel: function (root) { this.root = root; },
     Draw: { loadPlugin(callback) { h.plugin = callback; } },
     fetch(route, init) {
+      if (!init || !init.method || init.method === 'GET') {
+        // A GET: the list of samples, or a sample. options.get(route) -> { status, body }.
+        h.fetched.push(route);
+        return Promise.resolve().then(() => (options.get || noSamples)(route)).then((answer) => ({
+          ok: answer.status < 400, status: answer.status, json: async () => answer.body, text: async () => answer.body }));
+      }
       const body = JSON.parse(init.body);
       h.asked.push({ route, method: init.method, body });
       return Promise.resolve().then(() => (options.ask || success)(route, body)).then((answer) => ({
@@ -609,4 +637,324 @@ test('when the clipboard refuses, the Copy button says so', async (t) => {
   assert.equal(h.button('Not copied').textContent, 'Not copied');
   await h.advance(1200);
   assert.equal(h.button('Copy').textContent, 'Copy');
+});
+
+const EMPTY = '<mxGraphModel><root><mxCell id="0" /><mxCell id="1" parent="0" /></root></mxGraphModel>';
+const SAMPLE_LIST = [{ name: 'hello', title: 'Hello: start, one output, end' }, { name: 'sum', title: 'Sum 1..10: a for loop' }];
+const withSamples = (route) => (route === 'fcc/samples/index.json' ? { status: 200, body: SAMPLE_LIST }
+  : route === 'fcc/samples/hello.drawio' ? { status: 200, body: sample('hello.drawio') } : { status: 404, body: '' });
+const sampleButtons = (h) => h.document.querySelectorAll('.fccSample');
+
+test('an empty page offers the samples of the helper, and a click opens one in draw.io as a new file', async (t) => {
+  const h = await panel(t, { model: EMPTY, settings: OFF, get: withSamples });
+  await settle();
+  assert.deepEqual(h.fetched, ['fcc/samples/index.json']);
+  assert.match(h.document.querySelector('.fccCode').textContent, /This page has no shapes yet/);
+  assert.equal(h.document.querySelector('.fccSamplesHead').textContent, 'Or open a sample:');
+  assert.deepEqual(sampleButtons(h).map((b) => b.textContent), SAMPLE_LIST.map((entry) => entry.title));
+  assert.equal(sampleButtons(h)[0].title, 'Open samples/hello.drawio');
+  sampleButtons(h)[0].click();
+  assert.equal(sampleButtons(h)[0].disabled, true, 'the button waits for the sample');
+  await settle();
+  await settle();
+  assert.deepEqual(h.fetched, ['fcc/samples/index.json', 'fcc/samples/hello.drawio']);
+  assert.deepEqual(h.ui.opened, [{ data: sample('hello.drawio'), name: 'hello.drawio', temp: true }]);
+  assert.equal(sampleButtons(h)[0].disabled, false);
+  assert.deepEqual(h.asked, [], 'nothing is compiled or saved for it');
+  // The list is asked for once: another empty render uses what the helper said.
+  h.ui.emit('pageSelected');
+  await settle();
+  assert.equal(h.fetched.filter((route) => route.endsWith('index.json')).length, 1);
+  assert.equal(sampleButtons(h).length, 2);
+});
+
+test('a sample the helper no longer has is named in the status line, and the button comes back', async (t) => {
+  const h = await panel(t, { model: EMPTY, settings: OFF, get: withSamples });
+  await settle();
+  sampleButtons(h)[1].click();
+  await settle();
+  await settle();
+  assert.deepEqual(h.ui.opened, []);
+  assert.equal(h.status().textContent, 'The helper has no sample "sum" now.');
+  assert.equal(sampleButtons(h)[1].disabled, false);
+  assert.equal(sampleButtons(h)[1].textContent, 'Sum 1..10: a for loop');
+});
+
+test('no samples are offered without a helper that lists them, in a draw.io that cannot open them, or on a page with shapes', async (t) => {
+  for (const options of [{ get: () => ({ status: 404, body: { error: 'x' } }) }, { get: () => ({ status: 200, body: { not: 'a list' } }) },
+    { get: noSamples }, { get: withSamples, noOpen: true }]) {
+    const h = await panel(t, Object.assign({ model: EMPTY, settings: OFF }, options));
+    await settle();
+    assert.equal(sampleButtons(h).length, 0, JSON.stringify(options));
+    assert.match(h.document.querySelector('.fccCode').textContent, /This page has no shapes yet/);
+  }
+  const h = await panel(t, { settings: OFF, get: withSamples });
+  await settle();
+  assert.deepEqual(h.fetched, [], 'a page with shapes does not ask for the list');
+});
+
+// The pages of samples/functions.drawio, each as draw.io keeps it: an <mxGraphModel> element.
+const FUNCTION_PAGES = sample('functions.drawio').split('<diagram ').slice(1).map((text) => ({
+  id: /id="([^"]+)"/.exec(text)[1],
+  name: /name="([^"]+)"/.exec(text)[1],
+  model: text.slice(text.indexOf('<mxGraphModel'), text.indexOf('</mxGraphModel>') + '</mxGraphModel>'.length)
+}));
+const PROGRAM = sample('functions.expected.cpp').replace('from "functions"', 'from "main"').split('\n').slice(0, -1);
+
+test('a file with function pages: the panel shows the program of all pages', async (t) => {
+  const h = await panel(t, { pages: FUNCTION_PAGES, settings: OFF });
+  assert.deepEqual(h.lines(), PROGRAM);
+  assert.equal(h.status().textContent,
+    '30 lines of C++ (main and 2 functions: factorial, stars), with 1 note about the diagram below the code.');
+  // A line of another page names that page.
+  const row = h.document.querySelector('.fccCode').children[PROGRAM.indexOf('        result *= i;')];
+  assert.equal(row.title, 'From the shape "result *= i" on the page "factorial". Click to select it.');
+});
+
+test('a click on a line of another page opens that page and selects the shape there', async (t) => {
+  const h = await panel(t, { pages: FUNCTION_PAGES, settings: OFF });
+  const at = PROGRAM.indexOf('        result *= i;') + 1;
+  h.document.querySelector('.fccCode').children[at - 1].click();
+  assert.equal(h.ui.currentPage.getName(), 'factorial');
+  assert.deepEqual(h.ui.editor.graph.getSelectionCells().map((cell) => cell.id), ['times']);
+  await h.advance(250);
+  assert.deepEqual(h.lines(), PROGRAM, 'on a function page the panel still shows the program, with main');
+  assert.deepEqual(h.marked(), [at]);
+  // A shape selected on the open page marks its line; the same id on another page does not count.
+  h.ui.select(h.ui.editor.graph.model.getCell('start'));
+  assert.deepEqual(h.marked(), [PROGRAM.indexOf('int factorial(int n) {') + 1]);
+});
+
+test('on a function page the panel keeps the main page it showed last', async (t) => {
+  const second = Object.assign({}, FUNCTION_PAGES[0], { id: 'second-main', name: 'second',
+    model: FUNCTION_PAGES[0].model.replace('int f = factorial(n)', 'int f = factorial(n + 1)') });
+  const pages = [FUNCTION_PAGES[0], FUNCTION_PAGES[1], second];
+  const h = await panel(t, { pages, settings: OFF });
+  assert.ok(h.lines().includes('    int f = factorial(n);'));
+  h.ui.selectPage(h.ui.pages[2]);
+  assert.ok(h.lines().includes('    int f = factorial(n + 1);'), 'the open page is main when it can be');
+  h.ui.selectPage(h.ui.pages[1]);
+  assert.ok(h.lines().includes('    int f = factorial(n + 1);'), 'a function page keeps the last main page');
+  assert.match(h.lines()[0], /from "second"/);
+});
+
+test('a problem on another page names it, and a click opens it', async (t) => {
+  const broken = FUNCTION_PAGES.map((entry) => (entry.name === 'stars'
+    ? Object.assign({}, entry, { model: entry.model.replace('value="End"', 'value="return 1"') }) : entry));
+  const h = await panel(t, { pages: broken, settings: OFF });
+  const issues = h.list('.fccIssues');
+  assert.equal(issues.length, 2);
+  assert.match(issues[1], /stars is a void function and gives nothing back.*\[page "stars", shape "return 1"\]$/);
+  h.document.querySelector('.fccIssues').children[1].click();
+  assert.equal(h.ui.currentPage.getName(), 'stars');
+  assert.deepEqual(h.ui.editor.graph.getSelectionCells().map((cell) => cell.id), ['end']);
+});
+
+// ---- the Run button (docs/RUN.md) ----
+
+const RAN = { compiled: true, messages: [], run: { stdout: 'Sum of even numbers: 30\nThat is big\n', stderr: '', status: 0, signal: null, timedOut: false,
+  truncated: false, cpuLimit: false, fileLimit: false, durationMs: 12 }, limits: { wallMs: 5000, cpuSeconds: 2, memoryBytes: 268435456, outputBytes: 65536 } };
+const runAnswer = (run, extra) => (route) => (route === 'run'
+  ? { status: 200, body: Object.assign({}, RAN, extra, { run: Object.assign({}, RAN.run, run) }) } : success(route));
+const output = (h) => h.document.querySelector('.fccOutput');
+const outputText = (h) => output(h).textContent;
+
+test('the program runs on a click of Run only: never on a change, nor with compile on change', async (t) => {
+  const h = await panel(t, { ask: runAnswer({}) });
+  await h.advance(600);
+  await h.setCode(OTHER);
+  await h.advance(800);
+  await h.setToggle('Autosave the .cpp', true);
+  await h.setCode(SHAPES);
+  await h.advance(800);
+  h.button('Compile').click();
+  await settle();
+  assert.ok(h.asked.length >= 3);
+  assert.deepEqual(h.asked.filter((request) => request.route === 'run'), [], 'nothing was run');
+  assert.equal(outputText(h), 'Run compiles the program and runs it once, with the input above.');
+  h.document.querySelector('.fccInput').value = '10\n';
+  h.button('Run').click();
+  assert.equal(outputText(h), 'Running…');
+  assert.equal(h.button('Run').disabled, true);
+  h.button('Run').click(); // a second click while it runs asks for nothing
+  await settle();
+  const runs = h.asked.filter((request) => request.route === 'run');
+  assert.deepEqual(runs, [{ route: 'run', method: 'POST', body: { code: h.generate().code, input: '10\n' } }]);
+  assert.equal(outputText(h), 'Sum of even numbers: 30\nThat is big\nIt ended with status 0 after 0 s.');
+  assert.equal(h.button('Run').disabled, false);
+});
+
+test('how a run ended: each limit, a signal, a status that is not 0, and stderr apart', async (t) => {
+  const cases = [
+    [{ timedOut: true, signal: 'SIGKILL', status: null, stdout: '' }, 'Stopped after 5 s: that is as long as a program may run.'],
+    [{ truncated: true, signal: 'SIGKILL', status: null, stdout: 'yyyy' }, 'yyyy\nStopped: it wrote more than 64 KiB, as much as the panel shows. What it wrote first is above.'],
+    [{ cpuLimit: true, signal: 'SIGXCPU', status: null, stdout: '' }, 'Stopped: it used 2 s of processor time, as much as a program may use.'],
+    [{ fileLimit: true, signal: 'SIGXFSZ', status: null, stdout: '' }, 'Stopped: it wrote a file larger than a program may write.'],
+    [{ signal: 'SIGSEGV', status: null, stdout: '', durationMs: 340 }, 'It ended with the signal SIGSEGV (it read or wrote memory that is not its own), after 0.3 s.'],
+    [{ status: 1, stdout: 'no\n', stderr: 'bad input\n', durationMs: 1200 }, 'no\nbad input\nIt ended with status 1 after 1.2 s.']
+  ];
+  for (const [run, text] of cases) {
+    const h = await panel(t, { settings: OFF, ask: runAnswer(run) });
+    h.button('Run').click();
+    await settle();
+    assert.equal(outputText(h), text);
+    const end = output(h).children[output(h).children.length - 1];
+    assert.equal(end.classList.contains('fccBad'), true, text);
+  }
+  const h = await panel(t, { settings: OFF, ask: runAnswer({ status: 1, stdout: 'no\n', stderr: 'bad input\n' }) });
+  h.button('Run').click();
+  await settle();
+  assert.deepEqual(output(h).children.map((node) => node.className), ['', 'fccStderr', 'fccEnd fccBad']);
+});
+
+test('a program that does not compile is not run, and the compiler panel shows why', async (t) => {
+  const messages = [{ severity: 'error', line: 9, column: 5, text: "'x' was not declared in this scope" }];
+  const h = await panel(t, { settings: OFF, ask: (route) => ({ status: 200, body: { compiled: false, status: 1, messages } }) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(outputText(h), 'It did not compile, so it did not run: the compiler panel says why.');
+  assert.equal(h.summary(), 'Compiler: 1 error');
+  assert.match(h.list('.fccMessages')[0], /'x' was not declared in this scope/);
+});
+
+test('a helper that cannot run programs says why, in the output box', async (t) => {
+  const error = 'The helper runs a program only in a sandbox, and it cannot make one here: bubblewrap (bwrap) is not installed. Nothing was run.';
+  const h = await panel(t, { settings: OFF, ask: () => ({ status: 503, body: { error } }) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(outputText(h), error);
+  assert.equal(h.status().textContent.startsWith('23 lines of C++'), true, 'the status line is about the code, not the run');
+});
+
+test('after a change of the code the last output is marked as older; a diagram with errors cannot run', async (t) => {
+  const h = await panel(t, { settings: OFF, ask: runAnswer({}) });
+  h.button('Run').click();
+  await settle();
+  assert.equal(output(h).classList.contains('fccStale'), false);
+  await h.setCode(OTHER);
+  await h.advance(250);
+  assert.equal(output(h).classList.contains('fccStale'), true);
+  assert.match(outputText(h), /The code has changed since this run\.$/);
+  const broken = SHAPES.replace('value="Start"', 'value=""').replace(/source="start"/g, 'source="nowhere"');
+  await h.setCode(broken);
+  await h.advance(250);
+  assert.equal(h.button('Run').disabled, true);
+  const before = h.asked.length;
+  h.button('Run').click();
+  await settle();
+  assert.equal(h.asked.length, before);
+});
+
+test('Sketch and Minimal place the FCC button, register in diagram, set --fcc-width and keep floating Format clear', async (t) => {
+  // Check the CSS fix for .fccMessages inside .fccCompiler and Sketch floating bars.
+  const base = await panel(t, { settings: OFF });
+  const styleText = base.document.getElementById('fccStyle').textContent;
+  assert.match(styleText, /\.fccCompiler\{[^}]*max-height:/);
+  assert.doesNotMatch(styleText, /\.fccMessages\{[^}]*max-height:32%/);
+  assert.match(styleText, /\.geEditor\.geSketch>\.geFooterToolbar/);
+
+  // Sketch: ui.toolbarContainer is hidden by CSS; .geSketchMainMenu gets the FCC button.
+  const doc = new BrowserDocument();
+  const time = clock();
+  const store = storage({ [STORAGE]: JSON.stringify(OFF) });
+  const ui = editor(doc, SHAPES, { settings: OFF });
+  ui.container.className = 'geEditor geSketch geSimple';
+  const props = {};
+  ui.container.style.setProperty = (k, v) => { props[k] = v; };
+  ui.container.style.removeProperty = (k) => { delete props[k]; };
+  const sketchMenu = doc.createElement('div');
+  sketchMenu.className = 'geToolbarContainer geSketchMainMenu';
+  ui.container.appendChild(sketchMenu);
+  ui.menus.diagram = { funct(menu) { menu.push('toggleShapes', 'format'); } };
+  const fwDiv = doc.createElement('div');
+  fwDiv.style.left = '1184px';
+  fwDiv.rect = { left: 1184, right: 1424, top: 60, bottom: 660 };
+  const showListeners = [];
+  ui.formatWindow = { window: { div: fwDiv, addListener(ev, fn) { showListeners.push([ev, fn]); } } };
+
+  const sandbox = {
+    console: { log() {} },
+    document: doc,
+    innerWidth: 1440,
+    localStorage: store,
+    getComputedStyle: (el) => ({ display: el === ui.toolbarContainer ? 'none' : 'flex' }),
+    setTimeout: time.setTimeout,
+    clearTimeout: time.clearTimeout,
+    requestAnimationFrame: time.requestAnimationFrame,
+    mxEvent: { CHANGE: 'change', SHOW: 'show' },
+    mxResources: { parse() {} },
+    mxUtils: { getXml: (node) => node.xml },
+    Draw: { loadPlugin(cb) { sandbox._plugin = cb; } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ messages: [] }) })
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  doc.contains = (node) => Boolean(node && node.parentNode);
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(bundle, ctx, { filename: 'fcc.js' });
+  // Wrap createElement so the created .fccPanel gets its real 980..1440 rect before install().
+  const origCreate = doc.createElement.bind(doc);
+  let pNode = null;
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (!pNode && tag === 'div') {
+      el.rect = { left: 980, right: 1440, top: 0, bottom: 900 };
+      pNode = el;
+    }
+    return el;
+  };
+  sandbox._plugin(ui);
+  doc.createElement = origCreate;
+  pNode = doc.querySelector('.fccPanel');
+  assert.equal(sketchMenu.children.some((n) => n.className === 'fccToolbarButton' && n.textContent === 'FCC'), true);
+  const vpMenu = [];
+  ui.menus.diagram.funct(vpMenu);
+  assert.deepEqual(vpMenu, ['toggleShapes', 'format', '-', 'fcc']);
+  assert.equal(props['--fcc-width'], '460px');
+  assert.equal(showListeners.length, 1);
+  assert.equal(fwDiv.style.left, '728px'); // 980 - 240 - 12
+
+  // Hiding clears --fcc-width and restores formatWindow (even if left was originally '').
+  pNode.querySelector('.fccHeader').children.find((n) => n.textContent === 'Hide').click();
+  assert.equal(props['--fcc-width'], undefined);
+  assert.equal(fwDiv.style.left, '1184px');
+  fwDiv.style.left = '';
+  fwDiv.rect = { left: 1184, right: 1424, top: 60, bottom: 660 };
+  sketchMenu.children.find((n) => n.className === 'fccToolbarButton').click();
+  assert.equal(fwDiv.style.left, '728px');
+  pNode.querySelector('.fccHeader').children.find((n) => n.textContent === 'Hide').click();
+  assert.equal(fwDiv.style.left, '');
+  assert.equal(showListeners.length, 1); // one listener, however often the panel changes
+
+  // A Format window that draw.io creates later is watched from the next change of the panel on.
+  const late = [];
+  ui.formatWindow = { window: { div: fwDiv, addListener(ev, fn) { late.push([ev, fn]); } } };
+  sketchMenu.children.find((n) => n.className === 'fccToolbarButton').click();
+  assert.deepEqual(late.map((l) => l[0]), ['show']);
+  fwDiv.style.left = '1184px';
+  late[0][1]();
+  assert.equal(fwDiv.style.left, '728px');
+
+  // Minimal: toolbarContainer is detached; menubarContainer gets FCC before .geStatus.
+  const mDoc = new BrowserDocument();
+  const mUi = editor(mDoc, SHAPES, { settings: OFF, toolbar: false });
+  mUi.container.className = 'geEditor geSimple geMinimal';
+  mUi.menubarContainer = mDoc.createElement('div');
+  mUi.menubarContainer.className = 'geMenubarContainer';
+  const statusEl = mDoc.createElement('div');
+  statusEl.className = 'geStatus';
+  mUi.menubarContainer.append(mDoc.createElement('div'), statusEl);
+  mUi.container.appendChild(mUi.menubarContainer);
+  const mCtx = vm.createContext(Object.assign({}, sandbox, {
+    document: mDoc,
+    localStorage: storage({ [STORAGE]: JSON.stringify(OFF) }),
+    Draw: { loadPlugin(cb) { mSandboxCb = cb; } }
+  }));
+  var mSandboxCb;
+  mCtx.window = mCtx;
+  vm.runInContext(bundle, mCtx, { filename: 'fcc.js' });
+  mSandboxCb(mUi);
+  const barKids = mUi.menubarContainer.children;
+  assert.equal(barKids[1].className, 'fccToolbarButton');
+  assert.equal(barKids[2].className, 'geStatus');
 });

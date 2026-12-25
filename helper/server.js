@@ -10,24 +10,36 @@
  *   GET  /plugins/fcc.js         the plugin: src/*.js and plugin/plugin.js in one file
  *   POST /compile    { code }    compiled with g++  ->  { ok, messages }
  *   POST /save   { name, code }  written as <save-dir>/<name>.cpp  ->  { path }
+ *   POST /run    { code, input } compiled, then run in a sandbox (sandbox.js)  ->  { compiled, messages, run }
+ *   GET  /fcc/samples/index.json the sample flowcharts: [{ name, title }]
+ *   GET  /fcc/samples/<name>.drawio  one of them, from samples/
  *
- * Any web page can send a request to 127.0.0.1 (REVIEW.md), so the two POST
+ * Any web page can send a request to 127.0.0.1 (REVIEW.md), so the POST
  * routes answer the draw.io that this helper serves only, and they give out
  * less than g++ says: a message about another file than the generated code
- * could quote that file.
+ * could quote that file. /run runs a program only on a click in the panel, in
+ * the sandbox of sandbox.js, and not at all where there is no sandbox
+ * (docs/RUN.md).
  */
 'use strict';
 
 const crypto = require('crypto');
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { compile } = require('./compile');
+const sandbox = require('./sandbox');
+const fcc = require('../src/fcc');
+const labels = require('../src/labels');
 
 const ROOT = path.join(__dirname, '..');
 const PLUGIN = '/plugins/fcc.js';
 const PLUGIN_FILE = 'plugins/fcc.js'; // as draw.io names it, relative to its page
+const SAMPLES = '/fcc/samples/'; // under /fcc/, so that no file of draw.io can have the name
+const SAMPLE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const POST_ROUTES = new Set(['/compile', '/save', '/run']); // what the panel sends: from its own page only
 // Each file uses the ones before it, so the order is fixed.
 const PLUGIN_PARTS = ['src/labels.js', 'src/structure.js', 'src/graph.js', 'src/generate.js', 'src/xml.js', 'src/fcc.js', 'plugin/plugin.js'];
 const ADDRESSES = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/; // the Host header of a page on this machine
@@ -239,11 +251,53 @@ function fileStem(title) {
     .slice(0, 64) || 'flowchart';
 }
 
+/*
+ * The sample flowcharts: every samples/<name>.drawio, by name. The title is the
+ * text of the shape with the id "title" (tools/build-samples.js writes one), or
+ * the name of the first page, capitalized. A file that cannot be read is not offered.
+ */
+function sampleList(dir) {
+  let files;
+  try {
+    files = fs.readdirSync(dir);
+  } catch (e) {
+    return [];
+  }
+  const list = [];
+  for (const file of files.sort()) {
+    const match = /^(.+)\.drawio$/.exec(file);
+    if (!match || !SAMPLE_NAME.test(match[1])) continue;
+    try {
+      const info = fs.lstatSync(path.join(dir, file));
+      if (!info.isFile()) continue; // a link or a directory is not a sample
+      const doc = fcc.parseXmlString(fs.readFileSync(path.join(dir, file), 'utf8'));
+      const titleCell = Array.from(doc.documentElement.getElementsByTagName('mxCell')).find((cell) => cell.getAttribute('id') === 'title');
+      const pages = fcc.pages(doc);
+      const title = (titleCell ? labels.plainLines(titleCell.getAttribute('value') || '', true).join(' ') : '')
+        || (pages[0] && pages[0].name) || match[1];
+      const shown = title.charAt(0).toUpperCase() + title.slice(1);
+      list.push({ name: match[1], title: shown.slice(0, 120) });
+    } catch (e) {
+      // not a draw.io file: left out
+    }
+  }
+  return list;
+}
+
+// The limits of a run, as the panel tells them.
+function publicLimits() {
+  const limits = sandbox.LIMITS;
+  return { wallMs: limits.wallMs, cpuSeconds: limits.cpuSeconds, memoryBytes: limits.memoryBytes, outputBytes: limits.outputBytes };
+}
+
 function createServer(options) {
   const settings = options || {};
   // Real paths, for the comparison with the files that are asked for.
   const vendorDir = fs.realpathSync(path.resolve(settings.vendorDir || path.join(ROOT, 'vendor')));
   const saveDir = path.resolve(settings.saveDir || path.join(ROOT, 'out'));
+  const runner = settings.sandbox || sandbox; // a stand-in in the tests of the route
+  let running = false; // one program at a time
+  const samplesDir = path.resolve(settings.samplesDir || path.join(ROOT, 'samples'));
   fs.mkdirSync(saveDir, { recursive: true });
 
   const reply = (response, status, body, headers) => {
@@ -293,13 +347,28 @@ function createServer(options) {
   const pluginVersion = () => crypto.createHash('sha1').update(pluginSource()).digest('hex').slice(0, 10);
   const plugin = (response) => reply(response, 200, pluginSource(), { 'Content-Type': 'text/javascript; charset=utf-8' });
 
-  async function compileRequest(request, response) {
-    const body = await readJson(request);
-    if (!body || typeof body.code !== 'string') throw { status: 400, error: 'Send { code: "the C++" }.' };
-    const refused = refusal(body.code);
+  // GET /fcc/samples/index.json and /fcc/samples/<name>.drawio. Only a name of
+  // the list is served, so nothing but a sample can be reached by this route.
+  function sample(pathname, request, response) {
+    const list = sampleList(samplesDir);
+    const rest = pathname.slice(SAMPLES.length);
+    if (rest === 'index.json') {
+      replyJson(response, 200, list);
+      return;
+    }
+    const match = /^(.+)\.drawio$/.exec(rest);
+    if (!match || !list.some((entry) => entry.name === match[1])) throw { status: 404, error: 'There is no such sample.' };
+    reply(response, 200, request.method === 'HEAD' ? '' : fs.readFileSync(path.join(samplesDir, `${match[1]}.drawio`)),
+      { 'Content-Type': 'application/xml; charset=utf-8' });
+  }
+
+  // Compiles code that the checks let through (both layers), in `dir` when given.
+  // Throws { status, error } for code that is refused.
+  function checkedCompile(code, dir) {
+    const refused = refusal(code);
     if (refused) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path, and there is no conditional compilation, no #pragma or _Pragma, no inline assembler and no token pasting. Refused: ${refused}.` };
     const cxx = process.env.CXX || 'g++';
-    const built = compile(body.code, { cxx, traceIncludes: true });
+    const built = compile(code, { cxx, traceIncludes: true, dir });
     // A file outside the directories of the system headers was reached by a
     // path, which the text above refuses as well; this holds whatever the text looked like.
     if (built.headers.length > 0 && includeDirs(cxx) === null) {
@@ -307,7 +376,46 @@ function createServer(options) {
     }
     const outside = strays(built, cxx)[0];
     if (outside) throw { status: 400, error: `The helper takes the code as one file: an include names a header, not a path. Refused: #include ${outside}, which is not a system header.` };
+    return built;
+  }
+
+  async function compileRequest(request, response) {
+    const body = await readJson(request);
+    if (!body || typeof body.code !== 'string') throw { status: 400, error: 'Send { code: "the C++" }.' };
+    const built = checkedCompile(body.code);
     replyJson(response, 200, { ok: built.ok, status: built.status, messages: built.messages.map(publicMessage) });
+  }
+
+  /*
+   * Compiles the code and runs the program once, with `input` on its stdin, in
+   * the sandbox. Without a sandbox nothing is compiled or run (503); while a
+   * program runs, another request waits for nothing and is refused (429).
+   */
+  async function runRequest(request, response) {
+    const body = await readJson(request);
+    if (!body || typeof body.code !== 'string' || (body.input !== undefined && typeof body.input !== 'string')) {
+      throw { status: 400, error: 'Send { code: "the C++", input: "what the program reads" }.' };
+    }
+    const input = body.input || '';
+    if (Buffer.byteLength(input) > sandbox.LIMITS.inputBytes) throw { status: 413, error: `The input is longer than ${sandbox.LIMITS.inputBytes / 1024} KiB.` };
+    const ready = runner.available();
+    if (!ready.ok) throw { status: 503, error: `The helper runs a program only in a sandbox, and it cannot make one here: ${ready.reason}. Nothing was run.` };
+    if (running) throw { status: 429, error: 'A program is running already. Run again when it has ended.' };
+    running = true;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fcc-run-'));
+    try {
+      const built = checkedCompile(body.code, dir);
+      const messages = built.messages.map(publicMessage);
+      if (!built.ok) {
+        replyJson(response, 200, { compiled: false, status: built.status, messages });
+        return;
+      }
+      const result = await runner.run(built.program, input);
+      replyJson(response, 200, { compiled: true, messages, run: result, limits: publicLimits() });
+    } finally {
+      running = false;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   async function saveRequest(request, response) {
@@ -413,14 +521,19 @@ function createServer(options) {
         plugin(response);
         return;
       }
-      if (pathname === '/compile' || pathname === '/save') throw { status: 405, error: 'Use POST.' };
+      if (POST_ROUTES.has(pathname)) throw { status: 405, error: 'Use POST.' };
+      if (pathname.startsWith(SAMPLES)) {
+        sample(pathname, request, response);
+        return;
+      }
       serve(pathname, request, response);
       return;
     }
-    if (pathname === '/compile' || pathname === '/save') {
+    if (POST_ROUTES.has(pathname)) {
       if (request.method !== 'POST') throw { status: 405, error: 'Use POST.' };
       if (!fromOwnPages(request)) throw { status: 403, error: 'The helper answers the draw.io it serves only.' };
       if (pathname === '/compile') await compileRequest(request, response);
+      else if (pathname === '/run') await runRequest(request, response);
       else await saveRequest(request, response);
       return;
     }
@@ -503,4 +616,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((status) => { process.exitCode = status; });
 }
 
-module.exports = { createServer, startServer, refusal, publicMessage, fileStem, POST_CONFIG_ADDITION, includeDirs, within, strays };
+module.exports = { createServer, startServer, refusal, publicMessage, fileStem, sampleList, POST_CONFIG_ADDITION, includeDirs, within, strays };

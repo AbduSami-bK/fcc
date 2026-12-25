@@ -292,6 +292,100 @@
     return vars;
   }
 
+  // Splits at the commas that are not inside (), <>, [] or {}: the parameters of a list.
+  function splitTopLevel(text) {
+    const parts = [];
+    let depth = 0;
+    let current = '';
+    for (const ch of text) {
+      if ('(<[{'.includes(ch)) depth++;
+      else if (')>]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      if (ch === ',' && depth === 0) {
+        parts.push(current.trim());
+        current = '';
+      } else current += ch;
+    }
+    if (current.trim() !== '' || parts.length) parts.push(current.trim());
+    return parts;
+  }
+
+  // "int n = 10" -> "int n": a default argument stays in the declaration only.
+  function withoutDefault(parameter) {
+    let depth = 0;
+    for (let i = 0; i < parameter.length; i++) {
+      const ch = parameter[i];
+      if ('(<[{'.includes(ch)) depth++;
+      else if (')>]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      else if (ch === '=' && depth === 0) return parameter.slice(0, i).trim();
+    }
+    return parameter.trim();
+  }
+
+  const BUILT_IN_TYPES = new Set(['int', 'void', 'char', 'bool', 'double', 'float', 'long', 'short', 'unsigned', 'signed', 'auto']);
+  const NOT_A_NAME = new Set([...KEYWORDS, 'main', 'int', 'void', 'char', 'bool', 'double', 'float', 'long', 'short',
+    'unsigned', 'signed', 'const', 'auto', 'true', 'false', 'nullptr', 'operator', 'template', 'typename', 'static',
+    'inline', 'virtual', 'explicit', 'friend', 'public', 'private', 'protected', 'and', 'or', 'not', 'xor']);
+  const TYPE_TEXT = /^(?:(?:const|static|inline|unsigned|signed|long|short|constexpr)\s+)*[A-Za-z_][\w:]*(?:\s*<[\w:<>,\s*&]*>)?(?:\s+(?:long|int|double|char|const))*[\s*&]*$/;
+
+  /*
+   * The text of a Start shape as a C++ signature: "int add(int a, int b)",
+   * "void greet(std::string name)". null when it is not one ("Start", "Begin
+   * here", "if (x)"). `name: 'main'` is returned with `reserved: true`, so that
+   * the caller can say why it is not taken.
+   * -> { type, name, parameters: [text], names: [parameter names], declaration, definition }
+   */
+  function signatureOf(lines) {
+    const text = lines.join(' ').replace(/\s+/g, ' ').trim().replace(/;$/, '').trim();
+    const match = /^(.+?)\s*\b([A-Za-z_]\w*)\s*\(([^()]*)\)$/.exec(text);
+    if (!match) return null;
+    const type = match[1].trim();
+    if (!TYPE_TEXT.test(type) || KEYWORDS.has(type) || KEYWORDS.has(match[2])) return null;
+    const list = match[3].trim();
+    const parameters = list === '' || list === 'void' ? [] : splitTopLevel(list);
+    const names = [];
+    for (const parameter of parameters) {
+      const plain = withoutDefault(parameter).replace(/\[[^\]]*\]\s*$/, '').trim();
+      const id = /([A-Za-z_]\w*)$/.exec(plain);
+      const before = id ? plain.slice(0, -id[1].length) : plain;
+      if (!id || BUILT_IN_TYPES.has(id[1]) || before.trim() === '') {
+        // "int", "unsigned int", "std::vector<int>": a parameter without a name.
+        if (!TYPE_TEXT.test(plain)) return null;
+        continue;
+      }
+      if (!/[\s*&]$/.test(before) || !TYPE_TEXT.test(before.trim()) || NOT_A_NAME.has(id[1])) return null;
+      names.push(id[1]);
+    }
+    const signature = { type, name: match[2], parameters, names };
+    if (match[2] === 'main') return Object.assign(signature, { reserved: true });
+    if (NOT_A_NAME.has(match[2])) return null;
+    const head = (params) => `${type} ${match[2]}(${params.join(', ')})`;
+    signature.declaration = `${head(parameters)};`;
+    signature.definition = `${head(parameters.map(withoutDefault))} {`;
+    return signature;
+  }
+
+  /*
+   * The value an End shape gives back: "return result" -> "result", "End" -> ''.
+   * null when the text is neither ("Done", "sum"): it is ignored, as before.
+   */
+  function returnValue(lines) {
+    const text = lines.join(' ').replace(/\s+/g, ' ').trim().replace(/;$/, '').trim();
+    const match = /^return\b\s*(.*)$/i.exec(text);
+    if (match) return match[1].trim();
+    return END_WORDS.has(terminatorWord(lines)) ? '' : null;
+  }
+
+  // The names a statement calls: "f = add(a, sub(b, c))" -> ['add', 'sub'].
+  function calledNames(lines) {
+    const names = [];
+    const text = lines.join('\n').replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+    for (const match of text.matchAll(/([A-Za-z_][\w:]*)\s*\(/g)) {
+      const name = match[1];
+      if (!KEYWORDS.has(name) && !names.includes(name)) names.push(name);
+    }
+    return names;
+  }
+
   // True when a statement compares the variable with a string literal, so the variable is text.
   function comparedWithString(name, statements) {
     const pattern = new RegExp(`(^|[^\\w.])${name}\\s*(?:==|!=)\\s*("|')|("|')\\s*(?:==|!=)\\s*${name}(?![\\w])`);
@@ -301,6 +395,6 @@
   return {
     plainLines, processLines, splitItems, truthOf, ioMode, ioLines, condition, negate,
     terminatorWord, START_WORDS, END_WORDS, asStatement, qualify, declaredNames, inputVariables,
-    comparedWithString
+    comparedWithString, signatureOf, returnValue, calledNames, splitTopLevel
   };
 }));

@@ -11,6 +11,7 @@ const STYLE = {
   start: 'ellipse;whiteSpace=wrap;html=1;',
   end: 'ellipse;whiteSpace=wrap;html=1;',
   process: 'rounded=1;whiteSpace=wrap;html=1;',
+  call: 'shape=process;whiteSpace=wrap;html=1;backgroundOutline=1;',
   decision: 'rhombus;whiteSpace=wrap;html=1;',
   io: 'shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;',
   title: 'text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;',
@@ -18,7 +19,7 @@ const STYLE = {
   edgeLabel: 'edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];'
 };
 const SIZE = {
-  start: [120, 50], end: [120, 50], process: [160, 60], decision: [160, 80], io: [180, 60], title: [420, 30]
+  start: [120, 50], end: [120, 50], process: [160, 60], call: [180, 60], decision: [160, 80], io: [180, 60], title: [420, 30]
 };
 
 const xmlAttr = (text) => String(text)
@@ -39,13 +40,25 @@ function htmlLabel(text, style) {
  * spec = { id, name, title, labelStyle, edgeLabels: 'child'|'attr',
  *          nodes: [{ id, kind, text, x, y, style?, labelStyle? }],
  *          edges: [{ id?, from, to, label? }] }
- * kind: 'start' | 'end' | 'process' | 'decision' | 'io'
+ * kind: 'start' | 'end' | 'process' | 'call' | 'decision' | 'io'
+ * (call: the predefined-process shape, which calls a function: docs/FUNCTIONS.md)
  */
 function buildDrawio(spec) {
-  const labelStyle = spec.labelStyle || 'br';
-  const childLabels = spec.edgeLabels !== 'attr';
+  return buildDrawioPages([spec]);
+}
+
+// A file of several pages: one spec, as for buildDrawio, per page.
+function buildDrawioPages(specs) {
   const out = [];
   out.push('<mxfile host="FCC" agent="FCC samples" version="32.8.0" type="device">');
+  for (const spec of specs) diagram(spec, out);
+  out.push('</mxfile>');
+  return `${out.join('\n')}\n`;
+}
+
+function diagram(spec, out) {
+  const labelStyle = spec.labelStyle || 'br';
+  const childLabels = spec.edgeLabels !== 'attr';
   out.push(`  <diagram id="${spec.id || 'fcc-page'}" name="${xmlAttr(spec.name || 'Page-1')}">`);
   out.push('    <mxGraphModel dx="800" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1"'
     + ' arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="850" math="0" shadow="0">');
@@ -82,8 +95,6 @@ function buildDrawio(spec) {
   out.push('      </root>');
   out.push('    </mxGraphModel>');
   out.push('  </diagram>');
-  out.push('</mxfile>');
-  return `${out.join('\n')}\n`;
 }
 
-module.exports = { buildDrawio, STYLE, SIZE };
+module.exports = { buildDrawio, buildDrawioPages, STYLE, SIZE };
