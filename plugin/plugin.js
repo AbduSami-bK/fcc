@@ -64,6 +64,15 @@
 .fccSample{display:block;width:100%;margin:3px 0;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));background:light-dark(#f6f6f6,var(--dark-toolbar-color));border-radius:4px;padding:4px 8px;text-align:left;cursor:pointer;font-size:12px;line-height:16px}\
 .fccSample:hover{background:light-dark(#ebebeb,#2b2e31)}\
 .fccSample:disabled{cursor:default;opacity:.6}\
+.fccRun{flex:none;display:flex;flex-direction:column;min-height:0;border-top:1px solid light-dark(var(--border-color),var(--dark-border-color));padding:6px 10px 8px;gap:4px;font-size:12px}\
+.fccRunHead{display:flex;align-items:center;gap:6px}\
+.fccRunLabel{color:light-dark(#5f6368,#9aa0a6)}\
+.fccInput{width:100%;min-height:3.2em;max-height:8em;resize:vertical;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;background:light-dark(#fff,var(--ge-dark-panel-color));color:inherit;border:1px solid light-dark(#c9c9c9,var(--dark-border-color));border-radius:4px;padding:3px 5px}\
+.fccOutput{margin:0;max-height:10em;min-height:2.2em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;background:light-dark(#f6f6f6,var(--dark-toolbar-color));border-radius:4px;padding:3px 5px}\
+.fccStderr{color:light-dark(#b3261e,#f28b82)}\
+.fccEnd{color:light-dark(#5f6368,#9aa0a6)}\
+.fccEnd.fccBad{color:light-dark(#b3261e,#f28b82)}\
+.fccStale{opacity:.6}\
 .fccToolbarButton{flex:none;align-self:center;margin:2px 6px;border:1px solid light-dark(#c9c9c9,var(--dark-button-border-color));border-radius:6px;background:light-dark(#f6f6f6,transparent);color:light-dark(#333,var(--dark-text-color));padding:3px 10px;font-size:12px;line-height:16px;text-decoration:none;cursor:pointer;user-select:none}\
 .fccToolbarButton:hover{background:light-dark(#ebebeb,#2b2e31)}\
 ';
@@ -134,7 +143,11 @@
       highlight: 0, // the line of the code that is marked
       timer: 0,
       compileTimer: 0,
-      mainPage: null // the key of the page that was main last, for when a function page is open
+      mainPage: null, // the key of the page that was main last, for when a function page is open
+      running: false, // a run was asked for and has not answered
+      runSequence: 0, // an answer about a run that was replaced is dropped
+      ran: null, // { code, answer } of the last run, or { code, problem }
+      ranCode: '' // the code of the last run, to say when the code changed since
     };
     var lineNodes = [];
     // The sample flowcharts the helper offers: null until it has said, [] when it has none.
@@ -147,13 +160,15 @@
     var pageLabel = element('span', 'fccPage');
     var compileButton = element('button', 'fccButton', 'Compile');
     compileButton.title = 'Compile the code with g++ now (the helper does it; the program is not run)';
+    var runButton = element('button', 'fccButton', 'Run');
+    runButton.title = 'Compile and run the program once, with the input below. It runs in a sandbox: no network, none of your files, one process, a few seconds at most.';
     var copyButton = element('button', 'fccButton', 'Copy');
     copyButton.title = 'Copy the code to the clipboard';
     var saveButton = element('button', 'fccButton', 'Save');
     saveButton.title = 'Write the code to a .cpp file (the helper does it)';
     var hideButton = element('button', 'fccButton', 'Hide');
     hideButton.title = 'Hide the panel (Extras ▸ FCC panel, or the FCC button in the toolbar, shows it again)';
-    header.append(element('span', 'fccTitle', 'FCC'), pageLabel, element('span', 'fccSpacer'), compileButton, copyButton, saveButton, hideButton);
+    header.append(element('span', 'fccTitle', 'FCC'), pageLabel, element('span', 'fccSpacer'), compileButton, runButton, copyButton, saveButton, hideButton);
 
     var toggles = element('div', 'fccToggles');
     function checkbox(label, checked, onChange) {
@@ -192,8 +207,20 @@
     messagesBox.style.display = 'none';
     compiler.append(compilerHead, messagesBox);
 
+    // The program's input and output. It runs on a click of Run, never on a change.
+    var runBox = element('div', 'fccRun');
+    var runHead = element('div', 'fccRunHead');
+    var runSummary = element('span', 'fccRunLabel', 'Input of the program (what it reads):');
+    runHead.append(runSummary);
+    var inputBox = element('textarea', 'fccInput');
+    inputBox.spellcheck = false;
+    inputBox.placeholder = 'Typed here, read by the program (std::cin). Then Run.';
+    var outputLabel = element('span', 'fccRunLabel', 'Output:');
+    var outputBox = element('pre', 'fccOutput');
+    runBox.append(runHead, inputBox, outputLabel, outputBox);
+
     panel.style.width = settings.width + 'px';
-    panel.append(grip, header, toggles, status, codeBox, issues, compiler);
+    panel.append(grip, header, toggles, status, codeBox, issues, compiler, runBox);
     grid.appendChild(panel);
 
     // ---- what is shown -------------------------------------------------------------------
@@ -452,6 +479,51 @@
       renderIssues();
       renderStatus();
       renderCompiler();
+      renderRun();
+    }
+
+    // What the last run gave: its output, then one line on how it ended.
+    function renderRun() {
+      var result = state.result;
+      runButton.disabled = state.running || !result || !result.ok;
+      outputBox.textContent = '';
+      outputBox.classList.toggle('fccStale', Boolean(state.ran) && state.ranCode !== state.code);
+      if (state.running) {
+        outputBox.appendChild(element('span', 'fccEnd', 'Running…'));
+        return;
+      }
+      var ran = state.ran;
+      if (!ran) {
+        outputBox.appendChild(element('span', 'fccEnd', result && result.ok ? 'Run compiles the program and runs it once, with the input above.' : 'There is no program to run yet.'));
+        return;
+      }
+      if (ran.problem) {
+        outputBox.appendChild(element('span', 'fccEnd fccBad', ran.problem));
+        return;
+      }
+      var answer = ran.answer;
+      if (!answer.compiled) {
+        outputBox.appendChild(element('span', 'fccEnd fccBad', 'It did not compile, so it did not run: the compiler panel says why.'));
+        return;
+      }
+      var run = answer.run || {};
+      if (run.stdout) outputBox.appendChild(element('span', '', run.stdout));
+      if (run.stderr) outputBox.appendChild(element('span', 'fccStderr', run.stderr));
+      var end = endOf(run, answer.limits || {});
+      var text = ((run.stdout || run.stderr) && !/\n$/.test(run.stdout + run.stderr) ? '\n' : '') + end.text
+        + (state.ranCode !== state.code ? ' The code has changed since this run.' : '');
+      outputBox.appendChild(element('span', end.bad ? 'fccEnd fccBad' : 'fccEnd', text));
+    }
+
+    // One sentence on how a run ended, and whether that is bad news.
+    function endOf(run, limits) {
+      var seconds = function (ms) { return (Math.round(ms / 100) / 10) + ' s'; };
+      if (run.timedOut) return { bad: true, text: 'Stopped after ' + seconds(limits.wallMs || run.durationMs) + ': that is as long as a program may run.' };
+      if (run.truncated) return { bad: true, text: 'Stopped: it wrote more than ' + Math.round((limits.outputBytes || 0) / 1024) + ' KiB, as much as the panel shows. What it wrote first is above.' };
+      if (run.cpuLimit) return { bad: true, text: 'Stopped: it used ' + (limits.cpuSeconds || '?') + ' s of processor time, as much as a program may use.' };
+      if (run.fileLimit) return { bad: true, text: 'Stopped: it wrote a file larger than a program may write.' };
+      if (run.signal) return { bad: true, text: 'It ended with the signal ' + run.signal + (run.signal === 'SIGSEGV' ? ' (it read or wrote memory that is not its own)' : run.signal === 'SIGABRT' ? ' (it gave up, for example on an exception it did not catch)' : '') + ', after ' + seconds(run.durationMs) + '.' };
+      return { bad: run.status !== 0, text: 'It ended with status ' + run.status + ' after ' + seconds(run.durationMs) + '.' };
     }
 
     // ---- the code ------------------------------------------------------------------------
@@ -555,6 +627,37 @@
       });
     }
 
+    // Compiles and runs the program once, with the input box on its stdin: on a click of Run only.
+    function run() {
+      var result = state.result;
+      if (!result || !result.ok || state.running) return;
+      var sequence = ++state.runSequence;
+      var code = result.code;
+      state.running = true;
+      renderRun();
+      ask('run', { code: code, input: inputBox.value }).then(function (answer) {
+        if (sequence !== state.runSequence) return;
+        state.running = false;
+        state.ran = { answer: answer };
+        state.ranCode = code;
+        if (code === state.code) {
+          // What g++ said about this code is what the compiler panel shows as well.
+          state.messages = answer.messages || [];
+          state.built = answer.compiled;
+          state.problem = '';
+          renderCompiler();
+          renderStatus();
+        }
+        renderRun();
+      }).catch(function (e) {
+        if (sequence !== state.runSequence) return;
+        state.running = false;
+        state.ran = { problem: e.message };
+        state.ranCode = code;
+        renderRun();
+      });
+    }
+
     // Writes the code as <title of the diagram, or of the page>.cpp, through the helper.
     function save() {
       var result = state.result;
@@ -624,6 +727,7 @@
     // ---- wiring --------------------------------------------------------------------------
 
     compileButton.addEventListener('click', compile);
+    runButton.addEventListener('click', run);
     copyButton.addEventListener('click', copy);
     saveButton.addEventListener('click', save);
     hideButton.addEventListener('click', function () { setHidden(true); });
