@@ -844,3 +844,117 @@ test('after a change of the code the last output is marked as older; a diagram w
   await settle();
   assert.equal(h.asked.length, before);
 });
+
+test('Sketch and Minimal place the FCC button, register in diagram, set --fcc-width and keep floating Format clear', async (t) => {
+  // Check the CSS fix for .fccMessages inside .fccCompiler and Sketch floating bars.
+  const base = await panel(t, { settings: OFF });
+  const styleText = base.document.getElementById('fccStyle').textContent;
+  assert.match(styleText, /\.fccCompiler\{[^}]*max-height:/);
+  assert.doesNotMatch(styleText, /\.fccMessages\{[^}]*max-height:32%/);
+  assert.match(styleText, /\.geEditor\.geSketch>\.geFooterToolbar/);
+
+  // Sketch: ui.toolbarContainer is hidden by CSS; .geSketchMainMenu gets the FCC button.
+  const doc = new BrowserDocument();
+  const time = clock();
+  const store = storage({ [STORAGE]: JSON.stringify(OFF) });
+  const ui = editor(doc, SHAPES, { settings: OFF });
+  ui.container.className = 'geEditor geSketch geSimple';
+  const props = {};
+  ui.container.style.setProperty = (k, v) => { props[k] = v; };
+  ui.container.style.removeProperty = (k) => { delete props[k]; };
+  const sketchMenu = doc.createElement('div');
+  sketchMenu.className = 'geToolbarContainer geSketchMainMenu';
+  ui.container.appendChild(sketchMenu);
+  ui.menus.diagram = { funct(menu) { menu.push('toggleShapes', 'format'); } };
+  const fwDiv = doc.createElement('div');
+  fwDiv.style.left = '1184px';
+  fwDiv.rect = { left: 1184, right: 1424, top: 60, bottom: 660 };
+  const showListeners = [];
+  ui.formatWindow = { window: { div: fwDiv, addListener(ev, fn) { showListeners.push([ev, fn]); } } };
+
+  const sandbox = {
+    console: { log() {} },
+    document: doc,
+    innerWidth: 1440,
+    localStorage: store,
+    getComputedStyle: (el) => ({ display: el === ui.toolbarContainer ? 'none' : 'flex' }),
+    setTimeout: time.setTimeout,
+    clearTimeout: time.clearTimeout,
+    requestAnimationFrame: time.requestAnimationFrame,
+    mxEvent: { CHANGE: 'change', SHOW: 'show' },
+    mxResources: { parse() {} },
+    mxUtils: { getXml: (node) => node.xml },
+    Draw: { loadPlugin(cb) { sandbox._plugin = cb; } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ messages: [] }) })
+  };
+  sandbox.window = sandbox;
+  sandbox.addEventListener = () => {};
+  doc.contains = (node) => Boolean(node && node.parentNode);
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(bundle, ctx, { filename: 'fcc.js' });
+  // Wrap createElement so the created .fccPanel gets its real 980..1440 rect before install().
+  const origCreate = doc.createElement.bind(doc);
+  let pNode = null;
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (!pNode && tag === 'div') {
+      el.rect = { left: 980, right: 1440, top: 0, bottom: 900 };
+      pNode = el;
+    }
+    return el;
+  };
+  sandbox._plugin(ui);
+  doc.createElement = origCreate;
+  pNode = doc.querySelector('.fccPanel');
+  assert.equal(sketchMenu.children.some((n) => n.className === 'fccToolbarButton' && n.textContent === 'FCC'), true);
+  const vpMenu = [];
+  ui.menus.diagram.funct(vpMenu);
+  assert.deepEqual(vpMenu, ['toggleShapes', 'format', '-', 'fcc']);
+  assert.equal(props['--fcc-width'], '460px');
+  assert.equal(showListeners.length, 1);
+  assert.equal(fwDiv.style.left, '728px'); // 980 - 240 - 12
+
+  // Hiding clears --fcc-width and restores formatWindow (even if left was originally '').
+  pNode.querySelector('.fccHeader').children.find((n) => n.textContent === 'Hide').click();
+  assert.equal(props['--fcc-width'], undefined);
+  assert.equal(fwDiv.style.left, '1184px');
+  fwDiv.style.left = '';
+  fwDiv.rect = { left: 1184, right: 1424, top: 60, bottom: 660 };
+  sketchMenu.children.find((n) => n.className === 'fccToolbarButton').click();
+  assert.equal(fwDiv.style.left, '728px');
+  pNode.querySelector('.fccHeader').children.find((n) => n.textContent === 'Hide').click();
+  assert.equal(fwDiv.style.left, '');
+  assert.equal(showListeners.length, 1); // one listener, however often the panel changes
+
+  // A Format window that draw.io creates later is watched from the next change of the panel on.
+  const late = [];
+  ui.formatWindow = { window: { div: fwDiv, addListener(ev, fn) { late.push([ev, fn]); } } };
+  sketchMenu.children.find((n) => n.className === 'fccToolbarButton').click();
+  assert.deepEqual(late.map((l) => l[0]), ['show']);
+  fwDiv.style.left = '1184px';
+  late[0][1]();
+  assert.equal(fwDiv.style.left, '728px');
+
+  // Minimal: toolbarContainer is detached; menubarContainer gets FCC before .geStatus.
+  const mDoc = new BrowserDocument();
+  const mUi = editor(mDoc, SHAPES, { settings: OFF, toolbar: false });
+  mUi.container.className = 'geEditor geSimple geMinimal';
+  mUi.menubarContainer = mDoc.createElement('div');
+  mUi.menubarContainer.className = 'geMenubarContainer';
+  const statusEl = mDoc.createElement('div');
+  statusEl.className = 'geStatus';
+  mUi.menubarContainer.append(mDoc.createElement('div'), statusEl);
+  mUi.container.appendChild(mUi.menubarContainer);
+  const mCtx = vm.createContext(Object.assign({}, sandbox, {
+    document: mDoc,
+    localStorage: storage({ [STORAGE]: JSON.stringify(OFF) }),
+    Draw: { loadPlugin(cb) { mSandboxCb = cb; } }
+  }));
+  var mSandboxCb;
+  mCtx.window = mCtx;
+  vm.runInContext(bundle, mCtx, { filename: 'fcc.js' });
+  mSandboxCb(mUi);
+  const barKids = mUi.menubarContainer.children;
+  assert.equal(barKids[1].className, 'fccToolbarButton');
+  assert.equal(barKids[2].className, 'geStatus');
+});
