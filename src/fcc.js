@@ -110,21 +110,27 @@
   }
 
   const generateFromDocument = (doc, options) => {
-    const page = modelOf(doc, options); // the page asked for must be there and readable
-    const all = doc.documentElement.nodeName === 'mxfile' ? pages(doc) : [];
+    const root = doc.documentElement;
+    const all = root && root.nodeName === 'mxfile' ? pages(doc) : [];
     if (all.length < 2) {
+      const page = modelOf(doc, options);
       return generateFromModel(page.model, Object.assign({}, options, { name: (options && options.name) || page.name }));
     }
+    // A page that was asked for must be there and readable. The first page, taken when
+    // none was asked for, is read like the others: when it cannot be, it is left out.
+    const asked = options && options.page !== undefined && options.page !== null;
+    const page = asked ? modelOf(doc, options) : null;
     const wanted = pageIndex(doc, options);
     const list = all.map((entry) => {
-      if (entry.index === wanted) return { key: entry.index, name: entry.name, model: page.model };
+      if (page && entry.index === wanted) return { key: entry.index, name: entry.name, model: page.model };
       try {
         return { key: entry.index, name: entry.name, model: modelOf(doc, { page: entry.index }).model };
       } catch (e) {
         return { key: entry.index, name: entry.name, model: null, error: e.message };
       }
     });
-    return generateModule.generateProgram(list, { main: wanted, name: options && options.name });
+    const main = asked || !list[wanted].error ? wanted : undefined;
+    return generateModule.generateProgram(list, { main, name: options && options.name });
   };
 
   /*

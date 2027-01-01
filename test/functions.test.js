@@ -199,6 +199,41 @@ test('a page that cannot be read is named and left out, when the file has functi
     [[2, 'The page "broken" could not be read, so it is left out: ']]);
 });
 
+test('an unreadable first page is left out when no page was asked for, and an error when it was', (t) => {
+  const broken = '<diagram id="broken" name="broken">bm90IGRlZmxhdGU=</diagram>';
+  const xml = buildDrawioPages([MAIN, ADD]).replace(/(<mxfile[^>]*>)/, `$1\n  ${broken}`);
+  const result = fcc.generate(xml);
+  assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+  assert.equal(result.main, 1, 'main is the first page that can be');
+  assert.equal(result.code, program([MAIN, ADD]).code);
+  assert.deepEqual(result.diagnostics.filter((d) => d.severity === 'warning').map((d) => [d.page, d.message.slice(0, 56)]),
+    [[0, 'The page "broken" could not be read, so it is left out: ']]);
+  for (const page of [0, 'broken']) assert.throws(() => fcc.generate(xml, { page }), 'a page that was asked for must be readable');
+  assert.equal(fcc.generate(xml, { page: 'main' }).code, result.code);
+  // Without function pages the pages are programs of their own: the first one that can be read.
+  const alone = line('alone', 'Start', [['io', 'print "alone"']], 'End');
+  const single = fcc.generate(buildDrawioPages([alone, line('other', 'Start', [['io', 'print "other"']], 'End')]).replace(/(<mxfile[^>]*>)/, `$1\n  ${broken}`));
+  assert.equal(single.code, fcc.generate(buildDrawio(alone)).code);
+  // The command line, the same way.
+  const file = path.join(os.tmpdir(), `fcc-functions-unreadable-${process.pid}.drawio`);
+  t.after(() => fs.rmSync(file, { force: true }));
+  fs.writeFileSync(file, xml);
+  const run = cli([file, '-q']);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, result.code);
+});
+
+test('a function may not deduce its return type: it is declared before main and defined after', () => {
+  for (const type of ['auto', 'const auto', 'auto &', 'static auto']) {
+    const found = errors(program([MAIN, line('add', `${type} add(int x, int y)`, [['process', 'int sum = x + y']], 'return sum')]));
+    assert.equal(found.length, 1, type);
+    assert.match(found[0].message, /^add has the return type .*auto.*, which C\+\+ cannot work out where main calls it/, type);
+    assert.deepEqual([found[0].node, found[0].page], ['start', 1]);
+  }
+  // auto elsewhere in the signature is left to g++, which warns about an auto parameter in C++17.
+  assert.equal(program([MAIN, line('add', 'int add(auto x, int y)', [['process', 'int sum = x + y']], 'return sum')]).ok, true);
+});
+
 test('the way of the panel: pages as text, a <mxGraphModel> or a stored <diagram>, compressed or not', () => {
   const zlib = require('zlib');
   const modelOf = (xml) => xml.slice(xml.indexOf('<mxGraphModel'), xml.indexOf('</mxGraphModel>') + '</mxGraphModel>'.length);
