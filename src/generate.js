@@ -283,6 +283,12 @@
         diagnostics.push({ severity: 'error', node: part.graph.entry, page: part.page.key,
           message: `The pages "${earlier.page.name}" and "${part.page.name}" both define ${part.signature.name}. Give one of them another name.` });
       } else names.set(part.signature.name, part);
+      // Declared before main and defined after it, a function cannot have its return type
+      // deduced: g++ refuses the call in main ("use of 'auto f()' before deduction of 'auto'").
+      if (/\bauto\b/.test(part.signature.type)) {
+        diagnostics.push({ severity: 'error', node: part.graph.entry, page: part.page.key,
+          message: `${part.signature.name} has the return type ${part.signature.type}, which C++ cannot work out where main calls it: FCC declares each function before main and defines it after. Write the type it gives back, for example int, or void.` });
+      }
     }
 
     // Each page's own body, with its diagnostics.
