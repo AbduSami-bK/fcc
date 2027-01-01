@@ -92,8 +92,11 @@ int factorial(int n) {
    the function pages.
    - The command line takes the page of `--page`, or the first main page
      of the file. Given a function page, it takes the first main page.
-   - The panel takes the page that is open. On a function page it takes
-     the main page it showed last, else the first main page of the file.
+     A page that cannot be read is left out with a warning, the first page
+     too; only a page named with `--page` must be readable.
+   - The panel takes the page that is open. On a function page, or on a
+     page without shapes, it takes the main page it showed last, else the
+     first main page of the file.
    - Without any main page, the diagram has an error: "No page of this
      file is the main program: add a page whose Start shape says Start."
 
@@ -103,6 +106,10 @@ int factorial(int n) {
   Start shape is no signature).
 - Two pages may not define the same name (no overloading): an error on the
   second page's Start shape.
+- The return type is written out: `auto f()` is an error on its Start
+  shape. FCC declares each function before `main` and defines it after,
+  and C++ cannot deduce a return type at a call that comes before the
+  definition.
 - The parameters are copied as written. Their names count as declared, so
   an input shape that reads a parameter does not declare it again.
 
