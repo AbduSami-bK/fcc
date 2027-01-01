@@ -97,6 +97,7 @@ function editor(doc, model, options) {
     ui.pages = options.pages.map((entry) => ({ getId: () => entry.id, getName: () => entry.name, root: { xml: entry.model } }));
     ui.currentPage = ui.pages[0];
     model = options.pages[0].model;
+    readCells(model); // the cells of the open page, not those of options.model
     ui.selectPage = (target) => {
       ui.currentPage.root = { xml: ui.model };
       ui.currentPage = target;
@@ -736,6 +737,22 @@ test('on a function page the panel keeps the main page it showed last', async (t
   h.ui.selectPage(h.ui.pages[1]);
   assert.ok(h.lines().includes('    int f = factorial(n + 1);'), 'a function page keeps the last main page');
   assert.match(h.lines()[0], /from "second"/);
+});
+
+const EMPTY_PAGE = { id: 'empty', name: 'empty', model: '<mxGraphModel><root><mxCell id="0" /><mxCell id="1" parent="0" /></root></mxGraphModel>' };
+
+test('an empty open page of a file with function pages shows the program of the others', async (t) => {
+  const h = await panel(t, { pages: [EMPTY_PAGE, ...FUNCTION_PAGES], settings: OFF });
+  assert.deepEqual(h.lines(), PROGRAM);
+  assert.match(h.status().textContent, /^30 lines of C\+\+ \(main and 2 functions: factorial, stars\)/);
+  h.ui.selectPage(h.ui.pages[1]);
+  assert.deepEqual(h.lines(), PROGRAM, 'and the main page still shows it');
+});
+
+test('an empty open page of a file without function pages has no shapes, as before', async (t) => {
+  const plain = await panel(t, { pages: [EMPTY_PAGE, FUNCTION_PAGES[0]], settings: OFF });
+  assert.match(plain.document.querySelector('.fccCode').textContent, /This page has no shapes yet/);
+  assert.equal(plain.status().textContent, 'No shapes on this page.');
 });
 
 test('a problem on another page names it, and a click opens it', async (t) => {

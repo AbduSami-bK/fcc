@@ -569,10 +569,18 @@
       var page = ui.currentPage;
       state.failed = '';
       try {
+        var pages = editorPages();
         if (shapeCount() === 0) {
+          // An empty page of a file with function pages still shows the program of the others.
           state.result = null;
+          if (pages) {
+            var others = FCC.generatePages(pages, { main: currentPageId(), fallback: state.mainPage });
+            if (others.functions && others.functions.length) {
+              state.result = others;
+              if (others.main !== undefined && others.main !== null) state.mainPage = others.main;
+            }
+          }
         } else {
-          var pages = editorPages();
           if (pages) {
             // Several pages: one program when some of them are functions (docs/FUNCTIONS.md).
             state.result = FCC.generatePages(pages, { main: currentPageId(), fallback: state.mainPage });
